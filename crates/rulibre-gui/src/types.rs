@@ -8,7 +8,20 @@ pub struct Book {
     pub path: String,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+impl Book {
+    pub fn format_list(&self) -> impl Iterator<Item = &str> {
+        self.formats
+            .split(',')
+            .map(str::trim)
+            .filter(|f| !f.is_empty())
+    }
+
+    pub fn has_format(&self, format: &str) -> bool {
+        self.format_list().any(|f| f == format)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Metadata {
     #[serde(default)]
     pub title: String,

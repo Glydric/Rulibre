@@ -2,15 +2,20 @@ use leptos::prelude::*;
 
 use crate::state::AppState;
 
+/// Toast in the bottom-left corner: green for success, red for errors.
 #[component]
 pub fn Notification() -> impl IntoView {
     let state = expect_context::<AppState>();
 
-    let body = move || match state.notification.get() {
-        Some(Ok(msg)) => view! { <div class="toast toast-ok">{msg}</div> }.into_any(),
-        Some(Err(msg)) => view! { <div class="toast toast-err">{msg}</div> }.into_any(),
-        None => view! { <></> }.into_any(),
-    };
-
-    view! { {body} }
+    view! {
+        <div class="toast-region" aria-live="polite">
+            {move || state.ui.notice.get().map(|notice| {
+                let (class, text) = match notice.result {
+                    Ok(msg) => ("toast toast--ok", msg),
+                    Err(msg) => ("toast toast--error", msg),
+                };
+                view! { <div class=class role="status">{text}</div> }
+            })}
+        </div>
+    }
 }

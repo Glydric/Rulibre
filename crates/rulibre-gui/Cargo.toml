@@ -35,7 +35,25 @@ gloo-timers = { version = "0.3", features = ["futures"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies.web-sys]
 version = "0.3"
-features = ["Window", "Document", "HtmlElement", "HtmlInputElement", "KeyboardEvent", "Event", "EventTarget"]
+features = [
+    "Window",
+    "Document",
+    "Element",
+    "HtmlElement",
+    "HtmlInputElement",
+    "KeyboardEvent",
+    "MouseEvent",
+    "DragEvent",
+    "DataTransfer",
+    "Event",
+    "EventTarget",
+    "CssStyleDeclaration",
+    "ScrollIntoViewOptions",
+    "ScrollLogicalPosition",
+    "Storage",
+    "console",
+    "Navigator",
+]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

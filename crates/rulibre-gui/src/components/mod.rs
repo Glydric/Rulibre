@@ -1,8 +1,10 @@
 pub mod context_menu;
 pub mod convert;
-pub mod detail;
+pub mod cover;
+pub mod icons;
+pub mod inspector;
+pub mod library;
 pub mod notification;
-pub mod search;
 pub mod setup;
-pub mod status_bar;
-pub mod table;
+pub mod sidebar;
+pub mod toolbar;

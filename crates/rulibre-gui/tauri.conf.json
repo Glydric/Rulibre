@@ -5,6 +5,8 @@
   "identifier": "dev.miglio.rulibre",
   "build": {
     "frontendDist": "./dist",
+    "devUrl": "http://localhost:1420",
+    "beforeDevCommand": "cd rulibre-gui && trunk serve --port 1420",
     "beforeBuildCommand": "cd rulibre-gui && trunk build --release"
   },
   "app": {

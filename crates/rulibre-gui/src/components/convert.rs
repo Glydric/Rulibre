@@ -1,27 +1,23 @@
 use leptos::prelude::*;
 
-use crate::state::{AppState, Mode};
+use crate::actions;
+use crate::components::cover::Cover;
+use crate::state::{AppState, ConvertTarget, Mode};
 
 #[component]
 pub fn Convert() -> impl IntoView {
     let state = expect_context::<AppState>();
-
-    let visible = move || matches!(state.mode.get(), Mode::Convert);
-
-    let title = move || {
-        let book = state.selected_book();
-        let title = book.map_or_else(|| "Unknown".to_string(), |b| b.title);
-        format!("Convert: {title}")
-    };
+    let visible = move || state.ui.mode.get() == Mode::Convert;
 
     view! {
-        <Show when=visible fallback=|| view! { <></> }>
-            <div class="modal-scrim">
-                <div class="modal convert-modal" role="dialog">
-                    <h2>{title}</h2>
-                    <ConvertList />
-                    <ConvertMessage />
-                    <ConvertHints />
+        <Show when=visible fallback=|| ()>
+            <div class="scrim" on:click=move |_| actions::close_convert(state)>
+                <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="convert-title"
+                    on:click=|ev| ev.stop_propagation()>
+                    <SheetHeader />
+                    <TargetList />
+                    <ConvertError />
+                    <SheetFooter />
                 </div>
             </div>
         </Show>
@@ -29,71 +25,107 @@ pub fn Convert() -> impl IntoView {
 }
 
 #[component]
-fn ConvertList() -> impl IntoView {
+fn SheetHeader() -> impl IntoView {
     let state = expect_context::<AppState>();
-
-    view! {
-        <ul class="convert-list">
-            <For
-                each={move || state.convert_targets.get().into_iter().enumerate().collect::<Vec<_>>()}
-                key={|item| item.0}
-                children={move |item| convert_row(state, item)}
-            />
-        </ul>
-    }
-}
-
-fn convert_row(state: AppState, item: (usize, (String, String))) -> impl IntoView {
-    let (i, (fmt, tool)) = item;
-    let row_class = move || {
-        if state.convert_selected.get() == i { "convert-row selected" } else { "convert-row" }
-    };
-    let marker = move || if state.convert_selected.get() == i { "▶" } else { " " };
-    let on_click = move |_| state.convert_selected.set(i);
-    view! {
-        <li class=row_class on:click=on_click>
-            <span class="convert-marker">{marker}</span>
-            <span class="convert-fmt">{fmt}</span>
-            <span class="convert-tool">{format!("[{tool}]")}</span>
-        </li>
+    move || {
+        let book = state.convert.book.get()?;
+        Some(view! {
+            <header class="sheet__header">
+                <Cover book=book.clone() />
+                <div>
+                    <h2 id="convert-title" class="sheet__title">"Convert “"{book.title.clone()}"”"</h2>
+                    <p class="sheet__subtitle">"Available as "{book.formats.clone()}</p>
+                </div>
+            </header>
+        })
     }
 }
 
 #[component]
-fn ConvertMessage() -> impl IntoView {
+fn TargetList() -> impl IntoView {
     let state = expect_context::<AppState>();
-
-    let body = move || match state.convert_message.get() {
-        Some(Ok(msg)) => view! { <p class="convert-msg ok">{msg}</p> }.into_any(),
-        Some(Err(msg)) => view! { <p class="convert-msg err">{msg}</p> }.into_any(),
-        None => view! { <></> }.into_any(),
+    let convert = state.convert;
+    let loading = move || convert.busy.get() && convert.targets.with(Vec::is_empty);
+    let items = move || {
+        convert
+            .targets
+            .get()
+            .into_iter()
+            .enumerate()
+            .collect::<Vec<_>>()
     };
 
-    view! { {body} }
+    view! {
+        <Show when=move || !loading() fallback=|| view! {
+            <div class="sheet__loading"><div class="spinner"></div></div>
+        }>
+            <div class="target-grid" role="radiogroup" aria-label="Target format">
+                <For each=items key=|(i, t)| format!("{i}:{}", t.format)
+                    children=move |(i, target)| target_option(state, i, target) />
+            </div>
+        </Show>
+    }
+}
+
+fn target_option(state: AppState, index: usize, target: ConvertTarget) -> impl IntoView {
+    let convert = state.convert;
+    let checked = move || convert.selected.get() == index;
+    view! {
+        <button class="target" role="radio" aria-checked=move || checked().to_string()
+            class:is-selected=checked
+            disabled=move || convert.busy.get()
+            on:click=move |_| convert.selected.set(index)
+            on:dblclick=move |_| actions::run_convert(state)>
+            <span class="target__format">{target.format}</span>
+            <span class="target__tool">"via "{target.tool}</span>
+        </button>
+    }
 }
 
 #[component]
-fn ConvertHints() -> impl IntoView {
+fn ConvertError() -> impl IntoView {
     let state = expect_context::<AppState>();
+    move || {
+        state
+            .convert
+            .error
+            .get()
+            .map(|err| view! { <p class="sheet__error" role="alert">{err}</p> })
+    }
+}
 
-    let body = move || {
-        if state.convert_targets.get().is_empty() {
-            view! {
-                <div class="modal-hint">
-                    <span><kbd>"Esc"</kbd>" close"</span>
-                </div>
-            }
-            .into_any()
-        } else {
-            view! {
-                <div class="modal-hint">
-                    <span><kbd>"Enter"</kbd>" convert"</span>
-                    <span><kbd>"Esc"</kbd>" cancel"</span>
-                </div>
-            }
-            .into_any()
+#[component]
+fn SheetFooter() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let convert = state.convert;
+    let has_targets = move || !convert.targets.with(Vec::is_empty);
+    let converting = move || convert.busy.get() && has_targets();
+    let label = move || {
+        let format = convert
+            .targets
+            .with(|t| t.get(convert.selected.get()).map(|t| t.format.clone()));
+        match (converting(), format) {
+            (true, _) => "Converting…".to_string(),
+            (false, Some(f)) => format!("Convert to {f}"),
+            (false, None) => "Convert".to_string(),
         }
     };
 
-    view! { {body} }
+    view! {
+        <footer class="sheet__footer">
+            <button class="button" disabled=converting
+                on:click=move |_| actions::close_convert(state)>
+                {move || if has_targets() { "Cancel" } else { "Close" }}
+            </button>
+            <Show when=has_targets fallback=|| ()>
+                <button class="button button--primary" disabled=move || convert.busy.get()
+                    on:click=move |_| actions::run_convert(state)>
+                    <Show when=converting fallback=|| ()>
+                        <span class="spinner spinner--inline"></span>
+                    </Show>
+                    {label}
+                </button>
+            </Show>
+        </footer>
+    }
 }
