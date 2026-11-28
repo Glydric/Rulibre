@@ -71,6 +71,16 @@ cargo run -p rulibre
 
 ### GUI
 
+The desktop app shows your library as a cover grid or a sortable list, with:
+
+- an always-visible search field (`/` or `⌘F`), plus format and author filters in the sidebar
+- a details panel with the cover, metadata, tags and description (`Space` toggles it)
+- convert (`C`) and send to e-reader (`T`); you can also drag a book onto the device card
+- arrow-key navigation, `G` to switch between grid and list, `Esc` to clear filters or close panels
+- light and dark themes that follow the system
+
+Covers come from each book folder's `cover.jpg`. Books without one get a generated cover.
+
 Prerequisites:
 
 ```

@@ -37,9 +37,15 @@ pub fn validate_library(path: String) -> Result<String, String> {
     Ok(sanitized)
 }
 
-#[tauri::command]
-pub fn scan_library(path: String) -> Vec<Book> {
-    scanner::scan_library(Path::new(&path))
+#[tauri::command(async)]
+pub fn scan_library(path: String) -> Result<Vec<Book>, String> {
+    let p = Path::new(&path);
+    // `scanner::scan_library` exits the process on an unreadable directory,
+    // so a library that moved since it was saved must be caught here.
+    if !p.is_dir() {
+        return Err(format!("Library not found: {path}"));
+    }
+    Ok(scanner::scan_library(p))
 }
 
 #[tauri::command]
@@ -67,7 +73,7 @@ pub struct ConvertOk {
     pub new_formats: String,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn convert_book(book_path: String, target: String) -> Result<ConvertOk, String> {
     let book_path = PathBuf::from(book_path);
     let source = converter::find_source_file(&book_path)
@@ -80,7 +86,7 @@ pub fn convert_book(book_path: String, target: String) -> Result<ConvertOk, Stri
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn send_to_device(
     book_path: String,
     author: String,

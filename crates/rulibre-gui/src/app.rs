@@ -1,70 +1,82 @@
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
-use wasm_bindgen_futures::spawn_local;
 use web_sys::KeyboardEvent;
 
+use crate::actions;
 use crate::components::context_menu::ContextMenu;
 use crate::components::convert::Convert;
-use crate::components::detail::Detail;
+use crate::components::inspector::Inspector;
+use crate::components::library::Library;
 use crate::components::notification::Notification;
+use crate::components::settings::Settings;
 use crate::components::setup::Setup;
-use crate::components::status_bar::StatusBar;
-use crate::components::table::BookTable;
+use crate::components::sidebar::Sidebar;
+use crate::components::toolbar::Toolbar;
+use crate::ipc::{self, DragDropPayload};
 use crate::keys::handle_global_keydown;
 use crate::state::{AppState, Mode};
-use crate::ipc;
 use crate::types::DeviceEvent;
 
 #[component]
 pub fn App() -> impl IntoView {
-    let state = AppState::new();
+    let state = AppState::default();
     provide_context(state);
 
-    bootstrap(state);
+    actions::bootstrap(state);
     install_global_keydown(state);
     install_device_listener(state);
+    install_folder_drop(state);
+    install_effects(state);
 
-    let layout_class = move || match state.mode.get() {
-        Mode::Detail => "layout split",
-        _ => "layout",
-    };
-
-    let show_setup = move || matches!(state.mode.get(), Mode::Setup);
+    let is_setup = move || state.ui.mode.get() == Mode::Setup;
 
     view! {
-        <main class="app">
-            <div class=layout_class>
-                <BookTable />
-                <Detail />
-            </div>
-            <StatusBar />
-            <Notification />
-            <ContextMenu />
+        <Show when=is_setup fallback=move || view! {
+            <main class="shell">
+                <Sidebar />
+                <div class="content">
+                    <Toolbar />
+                    <Library />
+                </div>
+                <Inspector />
+            </main>
             <Convert />
-            <Show when=show_setup fallback=|| view! { <></> }>
-                <Setup />
-            </Show>
-        </main>
+            <Settings />
+            <ContextMenu />
+        }>
+            <Setup />
+        </Show>
+        <Notification />
     }
 }
 
-fn bootstrap(state: AppState) {
-    spawn_local(async move {
-        match ipc::load_config().await {
-            Some(config) => {
-                let books = ipc::scan_library(config.library_path).await;
-                let has_books = !books.is_empty();
-                state.all_books.set(books);
-                state.selected_idx.set(if has_books { Some(0) } else { None });
-                state.mode.set(Mode::Normal);
-            }
-            None => {
-                state.mode.set(Mode::Setup);
-            }
+fn install_effects(state: AppState) {
+    // Keep the inspector's metadata in sync with the selection.
+    Effect::new(move |_| {
+        if !state.ui.inspector_open.get() {
+            return;
         }
+        if let Some(book) = state.library.selected_book() {
+            actions::load_detail(state, book);
+        }
+    });
 
-        if let Some(device) = ipc::current_device().await {
-            state.device.set(Some(device));
+    // Filters can hide the selected book; pick a visible one instead.
+    Effect::new(move |_| {
+        state.library.filtered.track();
+        state.library.ensure_selection_visible();
+    });
+
+    Effect::new(move |_| {
+        let total = state.library.books.with(Vec::len);
+        let shown = state.library.filtered.with(Vec::len);
+        let title = match (total, shown == total) {
+            (0, _) => "Rulibre".to_string(),
+            (_, true) => format!("Rulibre — {total} books"),
+            (_, false) => format!("Rulibre — {shown} of {total} books"),
+        };
+        if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+            doc.set_title(&title);
         }
     });
 }
@@ -72,9 +84,7 @@ fn bootstrap(state: AppState) {
 fn install_global_keydown(state: AppState) {
     let window = web_sys::window().expect("window");
     let closure = wasm_bindgen::closure::Closure::<dyn FnMut(KeyboardEvent)>::new(
-        move |ev: KeyboardEvent| {
-            handle_global_keydown(state, ev);
-        },
+        move |ev: KeyboardEvent| handle_global_keydown(state, ev),
     );
     window
         .add_event_listener_with_callback("keydown", closure.as_ref().unchecked_ref())
@@ -85,13 +95,37 @@ fn install_global_keydown(state: AppState) {
 fn install_device_listener(state: AppState) {
     ipc::listen_device_events(move |event| match event {
         DeviceEvent::Connected(device) => {
-            let name = device.name().to_string();
-            state.device.set(Some(device));
-            state.notify(Ok(format!("{name} connected")));
+            let name = device.name();
+            state.ui.notify(Ok(format!("{name} connected")));
+            state.device.connected.set(Some(device));
         }
         DeviceEvent::Disconnected => {
-            state.device.set(None);
-            state.notify(Ok("Device disconnected".into()));
+            state.device.connected.set(None);
+            state.ui.notify(Ok("E-reader disconnected".into()));
         }
+    });
+}
+
+/// Folders dropped from Finder/Explorer arrive as native Tauri events, not DOM drops.
+/// Both the setup screen and the settings sheet accept a library folder.
+fn install_folder_drop(state: AppState) {
+    let accepts_folder =
+        move || matches!(state.ui.mode.get_untracked(), Mode::Setup | Mode::Settings);
+    ipc::listen("tauri://drag-enter", move |p: DragDropPayload| {
+        state
+            .setup
+            .dragging
+            .set(accepts_folder() && !p.paths.is_empty());
+    });
+    ipc::listen("tauri://drag-leave", move |_: Option<()>| {
+        state.setup.dragging.set(false);
+    });
+    ipc::listen("tauri://drag-drop", move |p: DragDropPayload| {
+        state.setup.dragging.set(false);
+        let Some(path) = p.paths.into_iter().next().filter(|_| accepts_folder()) else {
+            return;
+        };
+        state.setup.input.set(path.clone());
+        actions::submit_setup(state, path);
     });
 }

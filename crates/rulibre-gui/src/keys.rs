@@ -1,229 +1,146 @@
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
-use wasm_bindgen_futures::spawn_local;
 use web_sys::{HtmlElement, KeyboardEvent};
 
-use crate::state::{AppState, Focus, Mode};
-use crate::ipc;
-use crate::types::Metadata;
+use crate::actions;
+use crate::state::{AppState, Mode, ViewMode};
 
-/// Returns true if the key event originated from a text input — in which case
-/// global shortcuts should be skipped (e.g. typing into the search bar).
+/// True when the event comes from a text field, where keys are typing.
 fn target_is_input(ev: &KeyboardEvent) -> bool {
     ev.target()
         .and_then(|t| t.dyn_into::<HtmlElement>().ok())
-        .map(|el| {
-            let tag = el.tag_name().to_lowercase();
-            tag == "input" || tag == "textarea"
-        })
-        .unwrap_or(false)
+        .is_some_and(|el| matches!(el.tag_name().as_str(), "INPUT" | "TEXTAREA" | "SELECT"))
+}
+
+/// Enter/Space on a focused button should press the button, not the shortcut.
+fn presses_button(ev: &KeyboardEvent) -> bool {
+    let activation = matches!(ev.key().as_str(), "Enter" | " ");
+    let on_button = ev
+        .target()
+        .and_then(|t| t.dyn_into::<HtmlElement>().ok())
+        .is_some_and(|el| el.tag_name() == "BUTTON");
+    activation && on_button
+}
+
+fn is_find_shortcut(ev: &KeyboardEvent) -> bool {
+    (ev.meta_key() || ev.ctrl_key()) && ev.key().eq_ignore_ascii_case("f")
+}
+
+fn is_settings_shortcut(ev: &KeyboardEvent) -> bool {
+    (ev.meta_key() || ev.ctrl_key()) && ev.key() == ","
+}
+
+/// ⌘, opens settings from the library and closes it again when it is open.
+fn toggle_settings(state: AppState, mode: Mode) {
+    match mode {
+        Mode::Library => actions::open_settings(state),
+        Mode::Settings => actions::close_settings(state),
+        Mode::Setup | Mode::Convert => {}
+    }
 }
 
 pub fn handle_global_keydown(state: AppState, ev: KeyboardEvent) {
-    let mode = state.mode.get_untracked();
-    if matches!(mode, Mode::Search) {
-        // Search input owns its own onkeydown handler.
+    let mode = state.ui.mode.get_untracked();
+    if is_settings_shortcut(&ev) {
+        ev.prevent_default();
+        toggle_settings(state, mode);
         return;
     }
-    if target_is_input(&ev) && !matches!(mode, Mode::Setup) {
+    if mode == Mode::Library && is_find_shortcut(&ev) {
+        ev.prevent_default();
+        actions::focus_search();
         return;
     }
-    let key = ev.key();
+    if ev.meta_key() || ev.ctrl_key() || ev.alt_key() {
+        return;
+    }
     match mode {
-        Mode::Normal => normal(state, &key, &ev),
-        Mode::Detail => detail(state, &key, &ev),
-        Mode::Convert => convert(state, &key, &ev),
-        Mode::Search => unreachable!(),
-        Mode::Setup => setup_global(state, &key, &ev),
+        Mode::Setup => {}
+        Mode::Settings if ev.key() == "Escape" => actions::close_settings(state),
+        Mode::Settings => {}
+        Mode::Convert if presses_button(&ev) => {}
+        Mode::Convert => convert_keys(state, &ev),
+        Mode::Library if target_is_input(&ev) || presses_button(&ev) => {}
+        Mode::Library => library_keys(state, &ev),
     }
 }
 
-fn normal(state: AppState, key: &str, ev: &KeyboardEvent) {
+fn library_keys(state: AppState, ev: &KeyboardEvent) {
+    let key = ev.key();
+    if let Some(delta) = navigation_delta(state, &key) {
+        ev.prevent_default();
+        if state.library.move_selection(delta) {
+            actions::reveal_selection();
+        }
+        return;
+    }
+    let handled = book_command(state, &key) || view_command(state, &key);
+    if handled {
+        ev.prevent_default();
+    }
+}
+
+/// How far an arrow (or w/s) key moves the selection in the current view.
+fn navigation_delta(state: AppState, key: &str) -> Option<isize> {
+    let grid = state.ui.view.get_untracked() == ViewMode::Grid;
+    let row = if grid {
+        actions::grid_columns() as isize
+    } else {
+        1
+    };
     match key {
-        "q" | "Escape" => {
-            // Closing the window is delegated to Tauri's default close shortcut;
-            // no-op here so unsaved state isn't lost.
-        }
-        "ArrowDown" | "s" => {
-            state.next();
-            ev.prevent_default();
-        }
-        "ArrowUp" | "w" => {
-            state.previous();
-            ev.prevent_default();
-        }
-        "/" => {
-            state.mode.set(Mode::Search);
-            ev.prevent_default();
-        }
-        "Enter" => open_detail(state),
-        "c" => enter_convert(state),
-        "t" => send_to_device(state),
-        _ => {}
+        "ArrowDown" | "s" => Some(row),
+        "ArrowUp" | "w" => Some(-row),
+        "ArrowRight" if grid => Some(1),
+        "ArrowLeft" if grid => Some(-1),
+        "Home" => Some(isize::MIN),
+        "End" => Some(isize::MAX),
+        _ => None,
     }
 }
 
-fn detail(state: AppState, key: &str, ev: &KeyboardEvent) {
+/// Keys acting on the selected book. Returns whether the key was handled.
+fn book_command(state: AppState, key: &str) -> bool {
+    let Some(book) = state.library.selected_book() else {
+        return false;
+    };
     match key {
-        "Escape" | "q" => close_detail(state),
-        "ArrowLeft" | "a" => state.focus.set(Focus::Table),
-        "ArrowRight" | "d" => state.focus.set(Focus::Detail),
-        "ArrowDown" | "s" => match state.focus.get_untracked() {
-            Focus::Table => {
-                state.next();
-                refresh_detail(state);
-                ev.prevent_default();
-            }
-            Focus::Detail => {} // browser handles scroll
-        },
-        "ArrowUp" | "w" => match state.focus.get_untracked() {
-            Focus::Table => {
-                state.previous();
-                refresh_detail(state);
-                ev.prevent_default();
-            }
-            Focus::Detail => {}
-        },
-        "c" => enter_convert(state),
-        "t" => send_to_device(state),
-        "Enter" => match state.focus.get_untracked() {
-            Focus::Table => open_detail(state),
-            Focus::Detail => close_detail(state),
-        },
-        _ => {}
+        "Enter" | " " => actions::toggle_inspector(state),
+        "c" => actions::open_convert(state, book),
+        "t" => actions::send_to_device(state, book),
+        _ => return false,
     }
+    true
 }
 
-fn convert(state: AppState, key: &str, ev: &KeyboardEvent) {
+fn view_command(state: AppState, key: &str) -> bool {
     match key {
-        "Escape" | "q" => {
-            state.mode.set(Mode::Normal);
-            state.convert_targets.set(Vec::new());
-            state.convert_message.set(None);
-        }
-        "ArrowDown" | "s" => {
-            let targets = state.convert_targets.get();
-            if !targets.is_empty() {
-                let cur = state.convert_selected.get();
-                state.convert_selected.set((cur + 1) % targets.len());
-            }
-            ev.prevent_default();
-        }
-        "ArrowUp" | "w" => {
-            let targets = state.convert_targets.get();
-            if !targets.is_empty() {
-                let cur = state.convert_selected.get();
-                let next = if cur == 0 { targets.len() - 1 } else { cur - 1 };
-                state.convert_selected.set(next);
-            }
-            ev.prevent_default();
-        }
-        "Enter" => run_convert(state),
-        _ => {}
+        "/" => actions::focus_search(),
+        "g" => state.ui.view.update(|v| *v = v.toggled()),
+        "Escape" => escape(state),
+        _ => return false,
+    }
+    true
+}
+
+/// Esc peels back one layer: context menu, then filters, then the inspector.
+fn escape(state: AppState) {
+    if state.ui.context_menu.get_untracked().is_some() {
+        state.ui.context_menu.set(None);
+    } else if state.library.has_filters() {
+        state.library.clear_filters();
+    } else {
+        state.ui.inspector_open.set(false);
     }
 }
 
-fn setup_global(_state: AppState, _key: &str, _ev: &KeyboardEvent) {
-    // Setup mode is fully handled inside the input element.
-}
-
-pub fn open_detail(state: AppState) {
-    let Some(book) = state.selected_book() else {
-        return;
-    };
-    state.mode.set(Mode::Detail);
-    state.focus.set(Focus::Table);
-    spawn_local(async move {
-        let meta = ipc::parse_metadata(book.path).await;
-        state.detail.set(meta.or(Some(Metadata::default())));
-    });
-}
-
-pub fn refresh_detail(state: AppState) {
-    let Some(book) = state.selected_book() else {
-        return;
-    };
-    spawn_local(async move {
-        let meta = ipc::parse_metadata(book.path).await;
-        state.detail.set(meta.or(Some(Metadata::default())));
-    });
-}
-
-pub fn close_detail(state: AppState) {
-    state.mode.set(Mode::Normal);
-    state.focus.set(Focus::Table);
-    state.detail.set(None);
-}
-
-pub fn enter_convert(state: AppState) {
-    let Some(book) = state.selected_book() else {
-        return;
-    };
-    spawn_local(async move {
-        let (k, c) = ipc::available_backends().await;
-        state.backends.set((k, c));
-        if !k && !c {
-            state.convert_targets.set(Vec::new());
-            state.convert_message.set(Some(Err(
-                "No conversion tools found (install kepubify or calibre's ebook-convert)".into(),
-            )));
-            state.mode.set(Mode::Convert);
-            return;
-        }
-        let targets = ipc::target_formats(book.formats.clone(), k, c).await;
-        if targets.is_empty() {
-            state.convert_targets.set(Vec::new());
-            state
-                .convert_message
-                .set(Some(Err("No formats to convert to".into())));
-            state.mode.set(Mode::Convert);
-            return;
-        }
-        state.convert_targets.set(targets);
-        state.convert_selected.set(0);
-        state.convert_message.set(None);
-        state.mode.set(Mode::Convert);
-    });
-}
-
-pub fn run_convert(state: AppState) {
-    let targets = state.convert_targets.get();
-    if targets.is_empty() {
-        return;
+fn convert_keys(state: AppState, ev: &KeyboardEvent) {
+    match ev.key().as_str() {
+        "Escape" => actions::close_convert(state),
+        "ArrowDown" | "ArrowRight" | "s" => state.convert.step(1),
+        "ArrowUp" | "ArrowLeft" | "w" => state.convert.step(-1),
+        "Enter" => actions::run_convert(state),
+        _ => return,
     }
-    let Some(book) = state.selected_book() else {
-        return;
-    };
-    let (target, _tool) = targets[state.convert_selected.get()].clone();
-    let book_path = book.path.clone();
-    spawn_local(async move {
-        match ipc::convert_book(book_path.clone(), target).await {
-            Ok(ok) => {
-                state.all_books.update(|books| {
-                    for b in books.iter_mut() {
-                        if b.path == book_path {
-                            b.formats = ok.new_formats.clone();
-                        }
-                    }
-                });
-                state.convert_message.set(Some(Ok(ok.message.clone())));
-                state.convert_targets.set(Vec::new());
-                state.mode.set(Mode::Normal);
-                state.notify(Ok(ok.message));
-            }
-            Err(err) => {
-                state.convert_message.set(Some(Err(err)));
-            }
-        }
-    });
-}
-
-pub fn send_to_device(state: AppState) {
-    let Some(book) = state.selected_book() else {
-        return;
-    };
-    spawn_local(async move {
-        let result = ipc::send_to_device(book.path, book.author).await;
-        state.notify(result);
-    });
+    ev.prevent_default();
 }

@@ -6,8 +6,12 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod commands;
 #[cfg(not(target_arch = "wasm32"))]
+mod cover;
+#[cfg(not(target_arch = "wasm32"))]
 mod device_watch;
 
+#[cfg(target_arch = "wasm32")]
+mod actions;
 #[cfg(target_arch = "wasm32")]
 mod app;
 #[cfg(target_arch = "wasm32")]
@@ -47,6 +51,7 @@ fn run() {
     use tauri::Manager;
     tauri::Builder::default()
         .manage(DeviceWatchState::default())
+        .register_uri_scheme_protocol(cover::SCHEME, |_ctx, request| cover::handle(request))
         .setup(|app| {
             let handle = app.handle().clone();
             let shared: tauri::State<DeviceWatchState> = app.state();

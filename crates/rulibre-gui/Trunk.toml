@@ -6,3 +6,6 @@ dist = "dist"
 stage = "build"
 command = "echo"
 command_arguments = ["building rulibre-gui WASM bundle"]
+
+[watch]
+ignore = ["src/commands.rs", "src/cover.rs", "src/device_watch.rs", "gen"]
