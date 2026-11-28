@@ -1,113 +1,43 @@
 name: Release
 
-# Pull requests into dev/main: check versions and build both frontends.
-# Merge into main: same, then, if `v<version>` doesn't exist yet, publish
-# rulibre-core, rulibre (TUI) and rulibre-gui to crates.io and create the
-# `v<version>` tag and GitHub release. Bump the version in the PR to release.
+# Runs on every push to main (i.e. a merged pull request). If `v<version>`
+# doesn't exist yet, publishes rulibre-core, rulibre (TUI) and rulibre-gui to
+# crates.io and creates the `v<version>` tag and GitHub release. Bump the
+# version in the pull request to release; otherwise this does nothing.
 on:
   push:
     branches: [main]
-  pull_request:
-    branches: [main, dev]
 
 concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: release
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   version:
-    name: Check versions
+    name: Check for a new version
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.read.outputs.version }}
-      release: ${{ steps.tag.outputs.release }}
+      version: ${{ steps.check.outputs.version }}
+      release: ${{ steps.check.outputs.release }}
     steps:
       - uses: actions/checkout@v5
-      - name: Check all crate and Tauri versions match
-        id: read
+      - id: check
         run: |
-          versions=$(cargo metadata --no-deps --format-version 1 \
-            | jq -r '.packages[] | "\(.name) \(.version)"')
-          versions+=$'\n'"tauri.conf.json $(jq -r .version crates/rulibre-gui/tauri.conf.json)"
-          echo "$versions"
-          if [ "$(echo "$versions" | awk '{print $2}' | sort -u | wc -l)" -ne 1 ]; then
-            echo "::error::Crate and tauri.conf.json versions differ"
-            exit 1
-          fi
-          echo "version=$(echo "$versions" | awk 'NR==1 {print $2}')" >> "$GITHUB_OUTPUT"
-      - name: Decide whether to release
-        id: tag
-        env:
-          VERSION: ${{ steps.read.outputs.version }}
-        run: |
-          if [ "$GITHUB_EVENT_NAME" != push ]; then
-            release=false
-          elif git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null; then
-            echo "v$VERSION is already released; nothing to publish"
-            release=false
+          version=$(.github/scripts/check-versions.sh)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
+            echo "v$version is already released; nothing to publish"
+            echo "release=false" >> "$GITHUB_OUTPUT"
           else
-            release=true
+            echo "release=true" >> "$GITHUB_OUTPUT"
           fi
-          echo "release=$release" >> "$GITHUB_OUTPUT"
-
-  build:
-    name: Build ${{ matrix.frontend }} (${{ matrix.os }})
-    needs: version
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        frontend: [tui, gui]
-        exclude:
-          # tauri-build needs an .ico icon to embed a Windows resource file.
-          - os: windows-latest
-            frontend: gui
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.frontend == 'gui' && 'wasm32-unknown-unknown' || '' }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.frontend }}
-
-      - name: Install Tauri system dependencies
-        if: matrix.frontend == 'gui' && runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev
-      - name: Install Trunk
-        if: matrix.frontend == 'gui'
-        uses: taiki-e/install-action@v2
-        with:
-          tool: trunk
-
-      - name: Build TUI
-        if: matrix.frontend == 'tui'
-        run: cargo build --release --locked -p rulibre
-      - name: Build GUI frontend
-        if: matrix.frontend == 'gui'
-        working-directory: crates/rulibre-gui
-        run: trunk build --release
-      - name: Build GUI
-        if: matrix.frontend == 'gui'
-        run: cargo build --release --locked -p rulibre-gui
-
-      - uses: actions/upload-artifact@v5
-        with:
-          name: rulibre-${{ matrix.frontend }}-${{ runner.os }}
-          path: |
-            target/release/rulibre${{ matrix.frontend == 'gui' && '-gui' || '' }}
-            target/release/rulibre${{ matrix.frontend == 'gui' && '-gui' || '' }}.exe
-          if-no-files-found: error
 
   publish:
-    name: Publish v${{ needs.version.outputs.version }} to crates.io
-    needs: [version, build]
+    name: Publish v${{ needs.version.outputs.version }}
+    needs: version
     if: needs.version.outputs.release == 'true'
     # macOS: Tauri's build script rewrites gen/schemas/ for the host platform,
     # and only the macOS schema is committed, so verification passes here
@@ -131,9 +61,10 @@ jobs:
         working-directory: crates/rulibre-gui
         run: trunk build --release
 
-      # Publishes rulibre-core, rulibre and rulibre-gui in dependency order.
-      # --allow-dirty is needed because dist/ is untracked (gitignored).
-      - name: Publish workspace
+      # Builds and verifies each crate, then publishes rulibre-core, rulibre
+      # and rulibre-gui in dependency order. --allow-dirty is needed because
+      # dist/ is untracked (gitignored).
+      - name: Publish to crates.io
         run: cargo publish --workspace --locked --allow-dirty
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
