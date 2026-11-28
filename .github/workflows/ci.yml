@@ -1,62 +1,29 @@
 name: CI
 
-# Pull requests into dev/main: check versions, formatting, type-check the TUI
-# and GUI (native and wasm) and run tests. No release builds.
-# Merge into main: same, then, if `v<version>` doesn't exist yet, publish
-# rulibre-core, rulibre (TUI) and rulibre-gui to crates.io and create the
-# `v<version>` tag and GitHub release. Bump the version in the PR to release.
+# Checks pull requests: versions must agree, code must be formatted, both
+# frontends must type-check and tests must pass. No release builds, and it
+# never publishes; see release.yml for that.
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main, dev]
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  version:
+  versions:
     name: Check versions
     runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.read.outputs.version }}
-      release: ${{ steps.tag.outputs.release }}
     steps:
       - uses: actions/checkout@v5
-      - name: Check all crate and Tauri versions match
-        id: read
-        run: |
-          versions=$(cargo metadata --no-deps --format-version 1 \
-            | jq -r '.packages[] | "\(.name) \(.version)"')
-          versions+=$'\n'"tauri.conf.json $(jq -r .version crates/rulibre-gui/tauri.conf.json)"
-          echo "$versions"
-          if [ "$(echo "$versions" | awk '{print $2}' | sort -u | wc -l)" -ne 1 ]; then
-            echo "::error::Crate and tauri.conf.json versions differ"
-            exit 1
-          fi
-          echo "version=$(echo "$versions" | awk 'NR==1 {print $2}')" >> "$GITHUB_OUTPUT"
-      - name: Decide whether to release
-        id: tag
-        env:
-          VERSION: ${{ steps.read.outputs.version }}
-        run: |
-          if [ "$GITHUB_EVENT_NAME" != push ]; then
-            release=false
-          elif git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null; then
-            echo "v$VERSION is already released; nothing to publish"
-            release=false
-          else
-            release=true
-          fi
-          echo "release=$release" >> "$GITHUB_OUTPUT"
+      - run: .github/scripts/check-versions.sh
 
   check:
     name: Format, check and test
-    needs: version
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -70,7 +37,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev
       # tauri::generate_context! only needs dist/ to exist; the real frontend
-      # is built with Trunk at publish time.
+      # is built with Trunk when releasing.
       - name: Stub GUI frontend
         run: mkdir -p crates/rulibre-gui/dist
       - run: cargo fmt --all --check
@@ -78,42 +45,3 @@ jobs:
       - name: Check GUI frontend (wasm)
         run: cargo check -p rulibre-gui --target wasm32-unknown-unknown --locked
       - run: cargo test --workspace --locked
-
-  publish:
-    name: Publish v${{ needs.version.outputs.version }} to crates.io
-    needs: [version, check]
-    if: needs.version.outputs.release == 'true'
-    # macOS: Tauri's build script rewrites gen/schemas/ for the host platform,
-    # and only the macOS schema is committed, so verification passes here
-    # without "source directory was modified by build.rs".
-    runs-on: macos-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: trunk
-
-      # The GUI crate ships the prebuilt frontend in dist/ (embedded at compile
-      # time by tauri::generate_context!), so it must exist before packaging.
-      - name: Build GUI frontend
-        working-directory: crates/rulibre-gui
-        run: trunk build --release
-
-      # Publishes rulibre-core, rulibre and rulibre-gui in dependency order.
-      # --allow-dirty is needed because dist/ is untracked (gitignored).
-      - name: Publish workspace
-        run: cargo publish --workspace --locked --allow-dirty
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-
-      - name: Tag and create GitHub release
-        run: gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
-          GH_TOKEN: ${{ github.token }}
