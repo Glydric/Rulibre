@@ -4,9 +4,9 @@ A lightweight desktop replacement for Calibre: browse your existing Calibre libr
 
 ## Install
 
-Download the installer for your system from the [latest GitHub release](https://github.com/Glydric/Rulibre/releases/latest): `.dmg` for macOS, `.msi` or `.exe` for Windows, `.deb`, `.rpm` or `.AppImage` for Linux. The macOS build isn't notarized, so the first time, right-click the app and choose **Open**.
+Download the installer for your system from the [latest GitHub release](https://github.com/Glydric/Rulibre/releases/latest): `.dmg` for macOS, `.msi` or `.exe` for Windows, `.deb`, `.rpm` or `.AppImage` for Linux. Open the installer and install it like any other app. The macOS build isn't notarized: if macOS refuses to open it, go to **System Settings → Privacy & Security** and click **Open Anyway**.
 
-Or build it from source:
+Or install the binary from crates.io and launch it from a terminal (this doesn't create an app bundle or a menu entry):
 
 ```
 cargo install rulibre-gui

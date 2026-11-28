@@ -32,6 +32,14 @@ build = "build.rs"
 name = "rulibre-gui"
 path = "src/main.rs"
 
+# Without `tauri/custom-protocol`, Tauri builds in dev mode and loads `devUrl`
+# (the Trunk dev server) instead of the embedded `dist/`, so a plain
+# `cargo install` showed a blank window. `cargo tauri dev` strips this default
+# feature itself, so the dev server keeps working there.
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }

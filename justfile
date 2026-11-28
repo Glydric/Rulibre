@@ -15,3 +15,11 @@ gui-dev:
 [working-directory("crates/rulibre-gui")]
 gui-build:
     cargo tauri build
+
+# Builds Rulibre.app and copies it to /Applications (macOS).
+[macos]
+[working-directory("crates/rulibre-gui")]
+gui-install:
+    cargo tauri build --bundles app
+    rm -rf /Applications/Rulibre.app
+    cp -R ../../target/release/bundle/macos/Rulibre.app /Applications/
