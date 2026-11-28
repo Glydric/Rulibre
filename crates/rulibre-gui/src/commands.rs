@@ -101,3 +101,10 @@ pub fn send_to_device(
 pub fn current_device(state: tauri::State<'_, DeviceWatchState>) -> Option<Device> {
     state.0.lock().unwrap().clone()
 }
+
+/// Prints a frontend console error or warning to the terminal running the app,
+/// so WASM panics and JS errors show up in `cargo tauri dev` output.
+#[tauri::command]
+pub fn frontend_log(level: String, message: String) {
+    eprintln!("[frontend {level}] {message}");
+}

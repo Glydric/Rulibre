@@ -4,6 +4,45 @@
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <title>Rulibre</title>
+        <script>
+            // Mirrors console errors/warnings, uncaught errors and WASM panics
+            // to the terminal running the app (see `frontend_log`).
+            (function () {
+                function text(value) {
+                    if (value instanceof Error) return value.stack || String(value);
+                    if (typeof value === "string") return value;
+                    try {
+                        return JSON.stringify(value);
+                    } catch (_) {
+                        return String(value);
+                    }
+                }
+                function forward(level, values) {
+                    var tauri = window.__TAURI__;
+                    if (!tauri) return;
+                    var message = Array.prototype.map.call(values, text).join(" ");
+                    tauri.core
+                        .invoke("frontend_log", { level: level, message: message })
+                        .catch(function () {});
+                }
+                ["error", "warn"].forEach(function (level) {
+                    var original = console[level];
+                    console[level] = function () {
+                        forward(level, arguments);
+                        original.apply(console, arguments);
+                    };
+                });
+                window.addEventListener("error", function (event) {
+                    forward("error", [event.error || event.message]);
+                });
+                forward("warn", ["DEBUG boot, tauri=" + !!window.__TAURI__ + " href=" + location.href]);
+                addEventListener("TrunkApplicationStarted", function () { forward("warn", ["DEBUG wasm started, body children=" + document.body.children.length]); });
+                setTimeout(function () { forward("warn", ["DEBUG after 5s, body=" + document.body.innerHTML.slice(0, 300)]); }, 5000);
+                window.addEventListener("unhandledrejection", function (event) {
+                    forward("error", [event.reason]);
+                });
+            })();
+        </script>
         <link data-trunk rel="rust" href="Cargo.toml" data-bin="rulibre-gui" />
         <link data-trunk rel="css" href="style.css" />
         <link data-trunk rel="icon" href="icons/icon.svg" />
