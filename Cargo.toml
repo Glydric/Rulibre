@@ -19,6 +19,7 @@ keywords = ["calibre", "ebook", "kindle", "kobo", "ereader"]
 categories = ["command-line-utilities"]
 
 [workspace.dependencies]
+rulibre-core = { path = "crates/rulibre-core", version = "0.1.2" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"

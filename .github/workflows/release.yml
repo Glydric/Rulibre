@@ -1,0 +1,110 @@
+name: Release
+
+# Push a tag matching the workspace version (e.g. `v0.1.3`) to build both
+# frontends and publish rulibre-core, rulibre (TUI) and rulibre-gui to crates.io.
+on:
+  push:
+    tags: ["v*"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check-version:
+    name: Check tag matches crate versions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare tag with Cargo and Tauri versions
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          versions=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | "\(.name) \(.version)"')
+          versions+=$'\n'"tauri.conf.json $(jq -r .version crates/rulibre-gui/tauri.conf.json)"
+          echo "$versions"
+          if echo "$versions" | awk -v t="$tag" '$2 != t { bad=1 } END { exit !bad }'; then
+            echo "::error::Tag v$tag does not match every version above"
+            exit 1
+          fi
+
+  build:
+    name: Build ${{ matrix.frontend }} (${{ matrix.os }})
+    needs: check-version
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        frontend: [tui, gui]
+        exclude:
+          # tauri-build needs an .ico icon to embed a Windows resource file.
+          - os: windows-latest
+            frontend: gui
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.frontend == 'gui' && 'wasm32-unknown-unknown' || '' }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.frontend }}
+
+      - name: Install Tauri system dependencies
+        if: matrix.frontend == 'gui' && runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev
+      - name: Install Trunk
+        if: matrix.frontend == 'gui'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: trunk
+
+      - name: Build TUI
+        if: matrix.frontend == 'tui'
+        run: cargo build --release --locked -p rulibre
+      - name: Build GUI frontend
+        if: matrix.frontend == 'gui'
+        working-directory: crates/rulibre-gui
+        run: trunk build --release
+      - name: Build GUI
+        if: matrix.frontend == 'gui'
+        run: cargo build --release --locked -p rulibre-gui
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rulibre-${{ matrix.frontend }}-${{ runner.os }}
+          path: |
+            target/release/rulibre${{ matrix.frontend == 'gui' && '-gui' || '' }}
+            target/release/rulibre${{ matrix.frontend == 'gui' && '-gui' || '' }}.exe
+          if-no-files-found: error
+
+  publish:
+    name: Publish to crates.io
+    needs: build
+    # macOS: Tauri's build script rewrites gen/schemas/ for the host platform,
+    # and only the macOS schema is committed, so verification passes here
+    # without "source directory was modified by build.rs".
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk
+
+      # The GUI crate ships the prebuilt frontend in dist/ (embedded at compile
+      # time by tauri::generate_context!), so it must exist before packaging.
+      - name: Build GUI frontend
+        working-directory: crates/rulibre-gui
+        run: trunk build --release
+
+      # Publishes rulibre-core, rulibre and rulibre-gui in dependency order.
+      # --allow-dirty is needed because dist/ is untracked (gitignored).
+      - name: Publish workspace
+        run: cargo publish --workspace --locked --allow-dirty
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}

@@ -16,6 +16,6 @@ name = "rulibre"
 path = "src/main.rs"
 
 [dependencies]
-rulibre-core = { path = "../rulibre-core" }
+rulibre-core = { workspace = true }
 ratatui = "0.30"
 crossterm = "0.29"

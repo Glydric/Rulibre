@@ -7,7 +7,23 @@ repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
 description.workspace = true
-publish = false
+keywords.workspace = true
+categories = ["gui"]
+# `dist/` is the Trunk-built frontend that `tauri::generate_context!` embeds at
+# compile time. It is gitignored, so it has to be listed here explicitly; build
+# it with `trunk build --release` before packaging.
+include = [
+    "/src/**",
+    "/capabilities/**",
+    "/gen/schemas/**",
+    "/icons/**",
+    "/dist/**",
+    "/build.rs",
+    "/tauri.conf.json",
+    "/Trunk.toml",
+    "/index.html",
+    "/style.css",
+]
 build = "build.rs"
 
 [[bin]]
@@ -19,7 +35,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-rulibre-core = { path = "../rulibre-core" }
+rulibre-core = { workspace = true }
 tauri = { version = "2", features = [] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 

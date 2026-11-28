@@ -13,14 +13,23 @@ cargo install rulibre
 rulibre
 ```
 
-This installs the **TUI** (terminal) version — a single, dependency-free binary. The GUI version is source-only (see [Build from source](#build-from-source)).
+This installs the **TUI** (terminal) version — a single, dependency-free binary.
+
+The **GUI** (desktop) version is published too:
+
+```
+cargo install rulibre-gui
+rulibre-gui
+```
+
+On Linux it needs the WebKitGTK development packages first (Debian/Ubuntu: `sudo apt install libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev`). The GUI is not built for Windows yet.
 
 On first run, you'll be prompted for your Calibre library path. The path is saved to your system default config path.
 
 ### Uninstall
 
 ```
-cargo uninstall rulibre
+cargo uninstall rulibre rulibre-gui
 ```
 
 ## Features
@@ -55,7 +64,7 @@ Only formats you don't already have are offered. If neither tool is installed, t
 Rulibre ships two frontends from a single workspace:
 
 - **TUI** — the ratatui terminal interface, published on crates.io
-- **GUI** — Tauri 2 + Leptos desktop window (source-only)
+- **GUI** — Tauri 2 + Leptos desktop window, published on crates.io
 
 ### TUI
 
@@ -102,6 +111,17 @@ Release build:
 cd crates/rulibre-gui
 cargo tauri build
 ```
+
+## Releasing
+
+Bump `version` in the root `Cargo.toml` (both `workspace.package` and the `rulibre-core` entry in `workspace.dependencies`) and in `crates/rulibre-gui/tauri.conf.json`, commit, then push a matching tag:
+
+```
+git tag v0.1.3
+git push origin v0.1.3
+```
+
+The [Release workflow](.github/workflows/release.yml) builds the TUI and GUI on Linux and macOS (TUI also on Windows), then publishes `rulibre-core`, `rulibre` and `rulibre-gui` to crates.io. It needs a `CARGO_REGISTRY_TOKEN` repository secret.
 
 ## Extra tools
 

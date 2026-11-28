@@ -3,7 +3,12 @@ name = "rulibre-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
 description = "Shared library for Rulibre — Calibre library scanning, metadata parsing, format conversion, and e-reader device transfer."
+keywords.workspace = true
+categories = ["parser-implementations"]
 
 [lib]
 path = "src/lib.rs"

@@ -32,6 +32,6 @@
     "category": "Productivity",
     "shortDescription": "Lightweight Calibre alternative",
     "longDescription": "Browse your Calibre library and transfer books to your e-reader.",
-    "icon": ["../../assets/screenshot.png"]
+    "icon": ["icons/icon.png"]
   }
 }
