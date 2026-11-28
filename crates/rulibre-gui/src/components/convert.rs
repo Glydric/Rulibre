@@ -2,16 +2,18 @@ use leptos::prelude::*;
 
 use crate::actions;
 use crate::components::cover::Cover;
+use crate::components::presence::use_presence;
 use crate::state::{AppState, ConvertTarget, Mode};
 
 #[component]
 pub fn Convert() -> impl IntoView {
     let state = expect_context::<AppState>();
-    let visible = move || state.ui.mode.get() == Mode::Convert;
+    let presence = use_presence(move || state.ui.mode.get() == Mode::Convert);
 
     view! {
-        <Show when=visible fallback=|| ()>
-            <div class="scrim" on:click=move |_| actions::close_convert(state)>
+        <Show when=move || presence.mounted.get() fallback=|| ()>
+            <div class="scrim" class:is-leaving=presence.leaving
+                on:click=move |_| actions::close_convert(state)>
                 <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="convert-title"
                     on:click=|ev| ev.stop_propagation()>
                     <SheetHeader />

@@ -1,10 +1,14 @@
 pub mod context_menu;
 pub mod convert;
 pub mod cover;
+pub mod grid_layout;
 pub mod icons;
 pub mod inspector;
 pub mod library;
 pub mod notification;
+pub mod presence;
+pub mod resize_handle;
+pub mod settings;
 pub mod setup;
 pub mod sidebar;
 pub mod toolbar;

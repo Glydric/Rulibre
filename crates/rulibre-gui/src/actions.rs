@@ -62,11 +62,21 @@ pub fn submit_setup(state: AppState, input: String) {
     });
 }
 
-pub fn change_library(state: AppState) {
+/// Opens the settings sheet with the library field prefilled with the current path.
+pub fn open_settings(state: AppState) {
     let current = state.library.path.get_untracked().unwrap_or_default();
     state.setup.input.set(current);
     state.setup.error.set(None);
-    state.ui.mode.set(Mode::Setup);
+    state.ui.context_menu.set(None);
+    state.ui.mode.set(Mode::Settings);
+}
+
+pub fn close_settings(state: AppState) {
+    if state.setup.busy.get_untracked() {
+        return;
+    }
+    state.setup.error.set(None);
+    state.ui.mode.set(Mode::Library);
 }
 
 /// Loads `metadata.opf` for `book` unless it is already loaded.
@@ -130,7 +140,6 @@ pub fn close_convert(state: AppState) {
     if state.convert.busy.get_untracked() {
         return;
     }
-    state.convert.book.set(None);
     state.ui.mode.set(Mode::Library);
 }
 
@@ -170,6 +179,18 @@ pub fn send_to_device(state: AppState, book: Book) {
         device.sending.set(None);
         state.ui.notify(result);
     });
+}
+
+/// Platform label for a ⌘/Ctrl shortcut, e.g. `⌘F` on macOS, `Ctrl F` elsewhere.
+pub fn shortcut_label(key: &str) -> String {
+    let mac = web_sys::window()
+        .and_then(|w| w.navigator().platform().ok())
+        .is_some_and(|p| p.starts_with("Mac"));
+    if mac {
+        format!("⌘{key}")
+    } else {
+        format!("Ctrl {key}")
+    }
 }
 
 pub fn focus_search() {

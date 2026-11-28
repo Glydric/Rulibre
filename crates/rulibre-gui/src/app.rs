@@ -8,12 +8,13 @@ use crate::components::convert::Convert;
 use crate::components::inspector::Inspector;
 use crate::components::library::Library;
 use crate::components::notification::Notification;
+use crate::components::settings::Settings;
 use crate::components::setup::Setup;
 use crate::components::sidebar::Sidebar;
 use crate::components::toolbar::Toolbar;
 use crate::ipc::{self, DragDropPayload};
 use crate::keys::handle_global_keydown;
-use crate::state::{AppState, Mode};
+use crate::state::{AppState, INSPECTOR_WIDTH, Mode, PanelWidth, SIDEBAR_WIDTH};
 use crate::types::DeviceEvent;
 
 #[component]
@@ -28,17 +29,10 @@ pub fn App() -> impl IntoView {
     install_effects(state);
 
     let is_setup = move || state.ui.mode.get() == Mode::Setup;
-    let shell_class = move || {
-        if state.ui.inspector_open.get() {
-            "shell shell--inspector"
-        } else {
-            "shell"
-        }
-    };
 
     view! {
         <Show when=is_setup fallback=move || view! {
-            <main class=shell_class>
+            <main class="shell">
                 <Sidebar />
                 <div class="content">
                     <Toolbar />
@@ -47,6 +41,7 @@ pub fn App() -> impl IntoView {
                 <Inspector />
             </main>
             <Convert />
+            <Settings />
             <ContextMenu />
         }>
             <Setup />
@@ -56,6 +51,9 @@ pub fn App() -> impl IntoView {
 }
 
 fn install_effects(state: AppState) {
+    sync_panel_width(state.ui.sidebar_width, SIDEBAR_WIDTH, "--sidebar-w");
+    sync_panel_width(state.ui.inspector_width, INSPECTOR_WIDTH, "--inspector-w");
+
     // Keep the inspector's metadata in sync with the selection.
     Effect::new(move |_| {
         if !state.ui.inspector_open.get() {
@@ -86,6 +84,26 @@ fn install_effects(state: AppState) {
     });
 }
 
+/// Mirrors a panel width into a CSS variable on :root (so overlays positioned
+/// off a panel, like toasts, follow it too) and persists it.
+fn sync_panel_width(width: RwSignal<f64>, panel: PanelWidth, css_var: &'static str) {
+    Effect::new(move |_| {
+        let w = width.get();
+        set_root_var(css_var, &format!("{w}px"));
+        panel.save(w);
+    });
+}
+
+fn set_root_var(name: &str, value: &str) {
+    let root = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.document_element())
+        .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok());
+    if let Some(root) = root {
+        let _ = root.style().set_property(name, value);
+    }
+}
+
 fn install_global_keydown(state: AppState) {
     let window = web_sys::window().expect("window");
     let closure = wasm_bindgen::closure::Closure::<dyn FnMut(KeyboardEvent)>::new(
@@ -112,17 +130,22 @@ fn install_device_listener(state: AppState) {
 }
 
 /// Folders dropped from Finder/Explorer arrive as native Tauri events, not DOM drops.
+/// Both the setup screen and the settings sheet accept a library folder.
 fn install_folder_drop(state: AppState) {
-    let in_setup = move || state.ui.mode.get_untracked() == Mode::Setup;
+    let accepts_folder =
+        move || matches!(state.ui.mode.get_untracked(), Mode::Setup | Mode::Settings);
     ipc::listen("tauri://drag-enter", move |p: DragDropPayload| {
-        state.setup.dragging.set(in_setup() && !p.paths.is_empty());
+        state
+            .setup
+            .dragging
+            .set(accepts_folder() && !p.paths.is_empty());
     });
     ipc::listen("tauri://drag-leave", move |_: Option<()>| {
         state.setup.dragging.set(false);
     });
     ipc::listen("tauri://drag-drop", move |p: DragDropPayload| {
         state.setup.dragging.set(false);
-        let Some(path) = p.paths.into_iter().next().filter(|_| in_setup()) else {
+        let Some(path) = p.paths.into_iter().next().filter(|_| accepts_folder()) else {
             return;
         };
         state.setup.input.set(path.clone());

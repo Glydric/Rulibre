@@ -3,22 +3,24 @@ use web_sys::DragEvent;
 
 use crate::actions;
 use crate::components::icons;
-use crate::state::AppState;
+use crate::components::resize_handle::{Edge, ResizeHandle};
+use crate::state::{AppState, SIDEBAR_WIDTH};
 
 /// MIME type carrying a book path while a cover is dragged onto the device card.
 pub const BOOK_DRAG_TYPE: &str = "application/x-rulibre-book";
 
 #[component]
 pub fn Sidebar() -> impl IntoView {
+    let state = expect_context::<AppState>();
     view! {
         <aside class="sidebar">
             <div class="sidebar__scroll">
                 <LibrarySection />
-                <FormatSection />
                 <AuthorSection />
             </div>
             <DeviceCard />
-            <LibraryFooter />
+            <SettingsFooter />
+            <ResizeHandle width=state.ui.sidebar_width panel=SIDEBAR_WIDTH edge=Edge::Right />
         </aside>
     }
 }
@@ -40,39 +42,6 @@ fn LibrarySection() -> impl IntoView {
                 <span class="nav-item__count">{total}</span>
             </button>
         </nav>
-    }
-}
-
-#[component]
-fn FormatSection() -> impl IntoView {
-    let state = expect_context::<AppState>();
-    let library = state.library;
-    let formats =
-        Memo::new(move |_| library.facet(|b| b.format_list().map(str::to_string).collect()));
-
-    view! {
-        <section class="sidebar__section">
-            <h2 class="sidebar__heading">"Formats"</h2>
-            <div class="chip-row">
-                <For each=move || formats.get() key=|(f, n)| format!("{f}:{n}")
-                    children=move |entry| format_chip(state, entry) />
-            </div>
-        </section>
-    }
-}
-
-fn format_chip(state: AppState, (format, count): (String, usize)) -> impl IntoView {
-    let format_filter = state.library.format_filter;
-    let value = format.clone();
-    let active = Signal::derive(move || format_filter.get().as_deref() == Some(value.as_str()));
-    let toggle = format.clone();
-    let on_click = move |_| format_filter.set((!active.get_untracked()).then(|| toggle.clone()));
-    view! {
-        <button class="chip" class:is-active=active aria-pressed=move || active.get().to_string()
-            on:click=on_click title=format!("{count} books")>
-            {format}
-            <span class="chip__count">{count}</span>
-        </button>
     }
 }
 
@@ -204,16 +173,18 @@ fn DeviceText() -> impl IntoView {
 }
 
 #[component]
-fn LibraryFooter() -> impl IntoView {
+fn SettingsFooter() -> impl IntoView {
     let state = expect_context::<AppState>();
-    let path = move || state.library.path.get().unwrap_or_default();
+    let shortcut = actions::shortcut_label(",");
+    let title = format!("Settings ({shortcut})");
 
     view! {
         <footer class="sidebar__footer">
-            <button class="nav-item nav-item--compact" title=path
-                on:click=move |_| actions::change_library(state)>
-                {icons::folder()}
-                <span class="nav-item__label">"Change library…"</span>
+            <button class="nav-item nav-item--compact" title=title
+                on:click=move |_| actions::open_settings(state)>
+                {icons::settings()}
+                <span class="nav-item__label">"Settings"</span>
+                <kbd class="nav-item__kbd">{shortcut}</kbd>
             </button>
         </footer>
     }

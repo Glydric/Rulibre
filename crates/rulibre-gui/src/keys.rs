@@ -26,8 +26,26 @@ fn is_find_shortcut(ev: &KeyboardEvent) -> bool {
     (ev.meta_key() || ev.ctrl_key()) && ev.key().eq_ignore_ascii_case("f")
 }
 
+fn is_settings_shortcut(ev: &KeyboardEvent) -> bool {
+    (ev.meta_key() || ev.ctrl_key()) && ev.key() == ","
+}
+
+/// ⌘, opens settings from the library and closes it again when it is open.
+fn toggle_settings(state: AppState, mode: Mode) {
+    match mode {
+        Mode::Library => actions::open_settings(state),
+        Mode::Settings => actions::close_settings(state),
+        Mode::Setup | Mode::Convert => {}
+    }
+}
+
 pub fn handle_global_keydown(state: AppState, ev: KeyboardEvent) {
     let mode = state.ui.mode.get_untracked();
+    if is_settings_shortcut(&ev) {
+        ev.prevent_default();
+        toggle_settings(state, mode);
+        return;
+    }
     if mode == Mode::Library && is_find_shortcut(&ev) {
         ev.prevent_default();
         actions::focus_search();
@@ -38,6 +56,8 @@ pub fn handle_global_keydown(state: AppState, ev: KeyboardEvent) {
     }
     match mode {
         Mode::Setup => {}
+        Mode::Settings if ev.key() == "Escape" => actions::close_settings(state),
+        Mode::Settings => {}
         Mode::Convert if presses_button(&ev) => {}
         Mode::Convert => convert_keys(state, &ev),
         Mode::Library if target_is_input(&ev) || presses_button(&ev) => {}

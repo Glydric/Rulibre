@@ -35,6 +35,8 @@
     --inspector-w: 340px;
     --toolbar-h: 52px;
     --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+    --ease-in: cubic-bezier(0.4, 0, 1, 1);
+    --panel-ms: 260ms;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -200,12 +202,8 @@ code {
 /* ── Shell ──────────────────────────────────────────────── */
 .shell {
     display: grid;
-    grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+    grid-template-columns: var(--sidebar-w) minmax(0, 1fr) auto;
     height: 100vh;
-}
-
-.shell--inspector {
-    grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--inspector-w);
 }
 
 .content {
@@ -217,6 +215,7 @@ code {
 
 /* ── Sidebar ────────────────────────────────────────────── */
 .sidebar {
+    position: relative;
     display: flex;
     flex-direction: column;
     min-height: 0;
@@ -328,39 +327,9 @@ code {
     overflow-y: auto;
 }
 
-.chip-row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 5px;
-    padding: 0 6px;
-}
-
-.chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    height: 24px;
-    padding: 0 8px;
-    border-radius: 999px;
-    border: 1px solid var(--border-strong);
-    font-size: 11.5px;
-    font-weight: 600;
-    letter-spacing: 0.02em;
-}
-
-.chip:hover {
-    background: var(--bg-hover);
-}
-
-.chip.is-active {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: var(--on-accent);
-}
-
-.chip__count {
-    font-weight: 400;
-    opacity: 0.7;
+.nav-item__kbd {
+    margin-left: auto;
+    padding: 2px 4px;
 }
 
 .device {
@@ -490,6 +459,12 @@ code {
     background: var(--bg-raised);
 }
 
+.sort__select.is-active {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+}
+
 .segmented {
     display: flex;
     padding: 2px;
@@ -570,11 +545,19 @@ code {
     overflow-y: auto;
 }
 
+/* grid_layout.rs reads these three and sets --grid-cols / --card-w, sized for
+   the library with the details panel open. Toggling the panel then only
+   widens or narrows the gaps. The fallbacks apply until it has measured. */
 .book-grid {
+    --card-min: 140px;
+    --grid-gap-x: 22px;
+    --grid-pad-x: 24px;
+
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-    gap: 26px 22px;
-    padding: 12px 24px 32px;
+    grid-template-columns: repeat(var(--grid-cols, auto-fill), var(--card-w, minmax(var(--card-min), 1fr)));
+    justify-content: space-between;
+    gap: 26px var(--grid-gap-x);
+    padding: 12px var(--grid-pad-x) 32px;
 }
 
 .book-card {
@@ -858,21 +841,44 @@ code {
 }
 
 /* ── Inspector ──────────────────────────────────────────── */
+/* The column grows from 0 while the panel stays pinned to its right edge, so
+   the panel slides in and the library reflows alongside it. Visibility flips
+   only after closing finishes, taking the hidden panel out of the tab order. */
 .inspector {
+    display: flex;
+    justify-content: flex-end;
+    width: 0;
+    min-height: 0;
+    overflow: hidden;
+    visibility: hidden;
+    transition:
+        width var(--panel-ms) var(--ease),
+        visibility 0s linear var(--panel-ms);
+}
+
+.inspector.is-open {
+    width: var(--inspector-w);
+    visibility: visible;
+    transition:
+        width var(--panel-ms) var(--ease),
+        visibility 0s;
+}
+
+.inspector__panel {
     position: relative;
     display: flex;
     flex-direction: column;
-    min-height: 0;
+    flex-shrink: 0;
+    width: var(--inspector-w);
+    height: 100%;
     background: var(--bg-raised);
     border-left: 1px solid var(--border);
-    animation: slide-in 180ms var(--ease);
+    opacity: 0.4;
+    transition: opacity var(--panel-ms) var(--ease);
 }
 
-@keyframes slide-in {
-    from {
-        opacity: 0;
-        transform: translateX(12px);
-    }
+.inspector.is-open .inspector__panel {
+    opacity: 1;
 }
 
 .inspector__close {
@@ -1026,6 +1032,30 @@ code {
     }
 }
 
+/* Exit animations: overlays stay mounted for EXIT_MS (presence.rs) while
+   `.is-leaving` plays, so keep these durations at 180ms. */
+@keyframes fade-out {
+    to {
+        opacity: 0;
+    }
+}
+
+@keyframes sink {
+    to {
+        opacity: 0;
+        transform: translateY(6px) scale(0.97);
+    }
+}
+
+.scrim.is-leaving {
+    animation: fade-out 180ms var(--ease-in) forwards;
+    pointer-events: none;
+}
+
+.scrim.is-leaving .sheet {
+    animation: sink 180ms var(--ease-in) forwards;
+}
+
 .sheet {
     width: min(500px, 100%);
     max-height: 100%;
@@ -1034,13 +1064,13 @@ code {
     border-radius: var(--radius-l);
     background: var(--bg-raised);
     box-shadow: var(--shadow-pop);
-    animation: rise 180ms var(--ease);
+    animation: rise 240ms var(--ease);
 }
 
 @keyframes rise {
     from {
         opacity: 0;
-        transform: translateY(8px) scale(0.98);
+        transform: translateY(12px) scale(0.96);
     }
 }
 
@@ -1126,6 +1156,46 @@ code {
     justify-content: flex-end;
     gap: 8px;
     margin-top: 20px;
+}
+
+/* ── Settings sheet ─────────────────────────────────────── */
+.settings__title {
+    margin-bottom: 18px;
+}
+
+.settings__section {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 16px;
+    border-radius: var(--radius-l);
+    border: 1px solid var(--border);
+    transition: border-color 150ms, background 150ms;
+}
+
+.settings.is-dragging .settings__section {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+}
+
+.settings__heading {
+    margin: 0;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--fg-muted);
+}
+
+.settings__hint {
+    margin: -4px 0 0;
+    color: var(--fg-muted);
+    line-height: 1.55;
+}
+
+.settings__actions {
+    display: flex;
+    justify-content: flex-end;
 }
 
 /* ── Setup ──────────────────────────────────────────────── */
@@ -1260,7 +1330,24 @@ code {
     background: var(--bg-raised);
     border: 1px solid var(--border);
     box-shadow: var(--shadow-pop);
-    animation: fade-in 90ms ease-out;
+    transform-origin: top left;
+    animation: menu-in 140ms var(--ease);
+}
+
+@keyframes menu-in {
+    from {
+        opacity: 0;
+        transform: scale(0.95);
+    }
+}
+
+.context-menu.is-leaving {
+    animation: fade-out 180ms var(--ease-in) forwards;
+}
+
+.context-overlay.is-leaving,
+.context-menu.is-leaving {
+    pointer-events: none;
 }
 
 .context-menu__item {
@@ -1282,6 +1369,61 @@ code {
     color: var(--fg-faint);
 }
 
+/* ── Resize handle ──────────────────────────────────────── */
+.resize-handle {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 8px;
+    z-index: 5;
+    cursor: col-resize;
+}
+
+.resize-handle--right {
+    right: -4px;
+}
+
+.resize-handle--left {
+    left: -4px;
+}
+
+/* The inspector column clips overflow, so its handle sits just inside the border. */
+.inspector__panel > .resize-handle--left {
+    left: -1px;
+}
+
+.inspector__panel > .resize-handle--left::after {
+    left: 0;
+}
+
+/* Follow the pointer directly instead of easing toward it. */
+.inspector.is-open:has(.resize-overlay) {
+    transition: none;
+}
+
+.resize-handle::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 3px;
+    width: 2px;
+    background: transparent;
+    transition: background 120ms var(--ease);
+}
+
+.resize-handle:hover::after,
+.resize-handle.is-active::after {
+    background: var(--accent);
+}
+
+.resize-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    cursor: col-resize;
+}
+
 /* ── Toast ──────────────────────────────────────────────── */
 .toast-region {
     position: fixed;
@@ -1298,7 +1440,11 @@ code {
     border: 1px solid;
     box-shadow: var(--shadow-pop);
     font-weight: 500;
-    animation: rise 180ms var(--ease);
+    animation: rise 240ms var(--ease);
+}
+
+.toast.is-leaving {
+    animation: sink 180ms var(--ease-in) forwards;
 }
 
 .toast--ok {
@@ -1324,16 +1470,30 @@ code {
         display: none;
     }
 
-    /* Too narrow for three columns: the inspector floats over the library. */
-    .shell--inspector {
-        grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+    /* Too narrow for three columns: the inspector slides over the library. */
+    .inspector,
+    .inspector.is-open {
+        position: fixed;
+        inset: 0 0 0 auto;
+        z-index: 20;
+        width: var(--inspector-w);
     }
 
     .inspector {
-        position: fixed;
-        inset: 0 0 0 auto;
-        width: var(--inspector-w);
-        z-index: 20;
+        transform: translateX(100%);
+        transition:
+            transform var(--panel-ms) var(--ease),
+            visibility 0s linear var(--panel-ms);
+    }
+
+    .inspector.is-open {
+        transform: none;
+        transition:
+            transform var(--panel-ms) var(--ease),
+            visibility 0s;
+    }
+
+    .inspector.is-open .inspector__panel {
         box-shadow: var(--shadow-pop);
     }
 }

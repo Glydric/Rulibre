@@ -11,6 +11,7 @@ pub fn Toolbar() -> impl IntoView {
         <header class="toolbar">
             <SearchField />
             <div class="toolbar__spacer"></div>
+            <FormatSelect />
             <SortSelect />
             <ViewToggle />
             <InspectorToggle />
@@ -40,7 +41,7 @@ fn SearchField() -> impl IntoView {
                 on:input=move |ev| query.set(event_target_value(&ev))
                 on:keydown=on_key
             />
-            <Show when=has_query fallback=|| view! { <kbd class="search__hint">{find_hint()}</kbd> }>
+            <Show when=has_query fallback=|| view! { <kbd class="search__hint">{actions::shortcut_label("F")}</kbd> }>
                 <button class="icon-button search__clear" title="Clear search"
                     on:click=move |_| query.set(String::new())>
                     {icons::close()}
@@ -61,11 +62,41 @@ fn search_key(query: RwSignal<String>, ev: KeyboardEvent) {
     actions::blur_active();
 }
 
-fn find_hint() -> &'static str {
-    let mac = web_sys::window()
-        .and_then(|w| w.navigator().platform().ok())
-        .is_some_and(|p| p.starts_with("Mac"));
-    if mac { "⌘F" } else { "Ctrl F" }
+/// Narrows the library to one format; the empty value means every format.
+#[component]
+fn FormatSelect() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let library = state.library;
+    let filter = library.format_filter;
+    let formats =
+        Memo::new(move |_| library.facet(|b| b.format_list().map(str::to_string).collect()));
+    let on_change = move |ev| {
+        let value = event_target_value(&ev);
+        filter.set((!value.is_empty()).then_some(value));
+    };
+
+    view! {
+        <label class="sort">
+            <span class="sort__label">"Format"</span>
+            <select class="sort__select" on:change=on_change
+                class:is-active=move || filter.get().is_some()>
+                <option value="" selected=move || filter.get().is_none()>"All"</option>
+                <For each=move || formats.get() key=|(f, n)| format!("{f}:{n}")
+                    children=move |entry| format_option(filter, entry) />
+            </select>
+        </label>
+    }
+}
+
+fn format_option(
+    filter: RwSignal<Option<String>>,
+    (format, count): (String, usize),
+) -> impl IntoView {
+    let value = format.clone();
+    let selected = move || filter.get().as_deref() == Some(value.as_str());
+    view! {
+        <option value=format.clone() selected=selected>{format!("{format} ({count})")}</option>
+    }
 }
 
 #[component]
