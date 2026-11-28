@@ -215,6 +215,7 @@ code {
 
 /* ── Sidebar ────────────────────────────────────────────── */
 .sidebar {
+    position: relative;
     display: flex;
     flex-direction: column;
     min-height: 0;
@@ -1366,6 +1367,61 @@ code {
 
 .context-menu__item:disabled {
     color: var(--fg-faint);
+}
+
+/* ── Resize handle ──────────────────────────────────────── */
+.resize-handle {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 8px;
+    z-index: 5;
+    cursor: col-resize;
+}
+
+.resize-handle--right {
+    right: -4px;
+}
+
+.resize-handle--left {
+    left: -4px;
+}
+
+/* The inspector column clips overflow, so its handle sits just inside the border. */
+.inspector__panel > .resize-handle--left {
+    left: -1px;
+}
+
+.inspector__panel > .resize-handle--left::after {
+    left: 0;
+}
+
+/* Follow the pointer directly instead of easing toward it. */
+.inspector.is-open:has(.resize-overlay) {
+    transition: none;
+}
+
+.resize-handle::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 3px;
+    width: 2px;
+    background: transparent;
+    transition: background 120ms var(--ease);
+}
+
+.resize-handle:hover::after,
+.resize-handle.is-active::after {
+    background: var(--accent);
+}
+
+.resize-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    cursor: col-resize;
 }
 
 /* ── Toast ──────────────────────────────────────────────── */

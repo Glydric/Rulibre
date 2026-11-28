@@ -3,13 +3,15 @@ use web_sys::DragEvent;
 
 use crate::actions;
 use crate::components::icons;
-use crate::state::AppState;
+use crate::components::resize_handle::{Edge, ResizeHandle};
+use crate::state::{AppState, SIDEBAR_WIDTH};
 
 /// MIME type carrying a book path while a cover is dragged onto the device card.
 pub const BOOK_DRAG_TYPE: &str = "application/x-rulibre-book";
 
 #[component]
 pub fn Sidebar() -> impl IntoView {
+    let state = expect_context::<AppState>();
     view! {
         <aside class="sidebar">
             <div class="sidebar__scroll">
@@ -18,6 +20,7 @@ pub fn Sidebar() -> impl IntoView {
             </div>
             <DeviceCard />
             <SettingsFooter />
+            <ResizeHandle width=state.ui.sidebar_width panel=SIDEBAR_WIDTH edge=Edge::Right />
         </aside>
     }
 }

@@ -55,6 +55,9 @@ pub struct UiState {
     pub inspector_open: RwSignal<bool>,
     pub context_menu: RwSignal<Option<ContextMenuData>>,
     pub notice: RwSignal<Option<Notice>>,
+    /// Panel widths in CSS pixels, persisted across launches.
+    pub sidebar_width: RwSignal<f64>,
+    pub inspector_width: RwSignal<f64>,
 }
 
 impl Default for UiState {
@@ -65,8 +68,57 @@ impl Default for UiState {
             inspector_open: RwSignal::new(true),
             context_menu: RwSignal::new(None),
             notice: RwSignal::new(None),
+            sidebar_width: RwSignal::new(SIDEBAR_WIDTH.load()),
+            inspector_width: RwSignal::new(INSPECTOR_WIDTH.load()),
         }
     }
+}
+
+/// A resizable panel's allowed widths and where its chosen width is persisted.
+#[derive(Clone, Copy, Debug)]
+pub struct PanelWidth {
+    pub min: f64,
+    pub max: f64,
+    pub default: f64,
+    storage_key: &'static str,
+}
+
+impl PanelWidth {
+    pub fn clamp(&self, width: f64) -> f64 {
+        width.clamp(self.min, self.max)
+    }
+
+    /// The saved width, or the default when nothing valid was saved.
+    pub fn load(&self) -> f64 {
+        local_storage()
+            .and_then(|s| s.get_item(self.storage_key).ok()?)
+            .and_then(|v| v.parse::<f64>().ok())
+            .map_or(self.default, |w| self.clamp(w))
+    }
+
+    pub fn save(&self, width: f64) {
+        if let Some(storage) = local_storage() {
+            let _ = storage.set_item(self.storage_key, &width.to_string());
+        }
+    }
+}
+
+pub const SIDEBAR_WIDTH: PanelWidth = PanelWidth {
+    min: 180.0,
+    max: 420.0,
+    default: 232.0,
+    storage_key: "rulibre.sidebar-width",
+};
+
+pub const INSPECTOR_WIDTH: PanelWidth = PanelWidth {
+    min: 280.0,
+    max: 560.0,
+    default: 340.0,
+    storage_key: "rulibre.inspector-width",
+};
+
+fn local_storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok()?
 }
 
 impl UiState {

@@ -10,6 +10,8 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlElement};
 
+use crate::state::AppState;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct GridLayout {
     columns: u32,
@@ -38,6 +40,13 @@ pub fn use_grid_layout(grid: NodeRef<Div>) -> Signal<Option<String>> {
         if grid.get().is_some() {
             request_animation_frame(update);
         }
+    });
+    // Resizing a side panel changes the library's width just like a window resize.
+    let ui = expect_context::<AppState>().ui;
+    Effect::new(move |_| {
+        ui.sidebar_width.track();
+        ui.inspector_width.track();
+        request_animation_frame(update);
     });
     let listener = window_event_listener(leptos::ev::resize, move |_| update());
     on_cleanup(move || listener.remove());

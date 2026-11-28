@@ -3,7 +3,8 @@ use leptos::prelude::*;
 use crate::actions;
 use crate::components::cover::Cover;
 use crate::components::icons;
-use crate::state::AppState;
+use crate::components::resize_handle::{Edge, ResizeHandle};
+use crate::state::{AppState, INSPECTOR_WIDTH};
 use crate::types::{Book, Metadata};
 
 #[component]
@@ -28,6 +29,7 @@ pub fn Inspector() -> impl IntoView {
                     {icons::close()}
                 </button>
                 <div class="inspector__scroll">{body}</div>
+                <ResizeHandle width=state.ui.inspector_width panel=INSPECTOR_WIDTH edge=Edge::Left />
             </div>
         </aside>
     }

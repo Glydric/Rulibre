@@ -14,7 +14,7 @@ use crate::components::sidebar::Sidebar;
 use crate::components::toolbar::Toolbar;
 use crate::ipc::{self, DragDropPayload};
 use crate::keys::handle_global_keydown;
-use crate::state::{AppState, Mode};
+use crate::state::{AppState, INSPECTOR_WIDTH, Mode, PanelWidth, SIDEBAR_WIDTH};
 use crate::types::DeviceEvent;
 
 #[component]
@@ -51,6 +51,9 @@ pub fn App() -> impl IntoView {
 }
 
 fn install_effects(state: AppState) {
+    sync_panel_width(state.ui.sidebar_width, SIDEBAR_WIDTH, "--sidebar-w");
+    sync_panel_width(state.ui.inspector_width, INSPECTOR_WIDTH, "--inspector-w");
+
     // Keep the inspector's metadata in sync with the selection.
     Effect::new(move |_| {
         if !state.ui.inspector_open.get() {
@@ -79,6 +82,26 @@ fn install_effects(state: AppState) {
             doc.set_title(&title);
         }
     });
+}
+
+/// Mirrors a panel width into a CSS variable on :root (so overlays positioned
+/// off a panel, like toasts, follow it too) and persists it.
+fn sync_panel_width(width: RwSignal<f64>, panel: PanelWidth, css_var: &'static str) {
+    Effect::new(move |_| {
+        let w = width.get();
+        set_root_var(css_var, &format!("{w}px"));
+        panel.save(w);
+    });
+}
+
+fn set_root_var(name: &str, value: &str) {
+    let root = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.document_element())
+        .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok());
+    if let Some(root) = root {
+        let _ = root.style().set_property(name, value);
+    }
 }
 
 fn install_global_keydown(state: AppState) {
