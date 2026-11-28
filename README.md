@@ -2,28 +2,35 @@
 
 I got tired of Calibre's old, complex interface and its heavy storage footprint. All I really needed was a way to browse my library and transfer books to my e-reader, so I built a lightweight, drop-in replacement that works with your existing Calibre library structure. I also added things I found lacking or too complicated to use in Calibre, like instant book search.
 
-![Rulibre screenshot](assets/screenshot.png)
+Rulibre comes in two flavours that share the same library code:
+
+- **[TUI](#tui)** (`rulibre`) — a fast, keyboard-driven terminal app
+- **[GUI](#gui)** (`rulibre-gui`) — a desktop app with a cover grid, built with Tauri and Leptos
+
+![Rulibre TUI screenshot](assets/screenshot.png)
 
 ## Install
 
-The easiest way to get Rulibre is from [crates.io](https://crates.io/crates/rulibre):
+Both versions are on crates.io:
 
 ```
-cargo install rulibre
-rulibre
+cargo install rulibre       # TUI
+cargo install rulibre-gui   # GUI
 ```
 
-This installs the **TUI** (terminal) version — a single, dependency-free binary. The GUI version is source-only (see [Build from source](#build-from-source)).
+The TUI is a single, dependency-free binary. The GUI needs the WebKitGTK development packages on Linux (Debian/Ubuntu: `sudo apt install libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev`) and is not built for Windows yet.
 
-On first run, you'll be prompted for your Calibre library path. The path is saved to your system default config path.
+On first run, you'll be prompted for your Calibre library path. The path is saved to your system default config path and shared by both versions.
 
 ### Uninstall
 
 ```
-cargo uninstall rulibre
+cargo uninstall rulibre rulibre-gui
 ```
 
-## Features
+## TUI
+
+`rulibre` runs in your terminal: a book table on the left, a detail panel on the right, and every action one key away.
 
 - Browse all books in your Calibre library sorted by author and title
 - Search/filter with `/` across author, title, and format
@@ -32,6 +39,19 @@ cargo uninstall rulibre
 - Send books to a connected e-reader (`t` key) — auto-detects Kobo and Kindle mounts
 - Mouse support: click to select books, scroll both panels
 - Keyboard focus switching between table and detail panels
+
+## GUI
+
+`rulibre-gui` is a native desktop window that shows your library the way a bookshelf would: covers first, details on demand.
+
+- Library as a cover grid or a sortable list (`G` switches between them)
+- An always-visible search field (`/` or `⌘F`), plus format and author filters in the sidebar
+- A details panel with the cover, metadata, tags and description (`Space` toggles it)
+- Convert (`C`) and send to e-reader (`T`); you can also drag a book onto the device card
+- Arrow-key navigation, `Esc` to clear filters or close panels
+- Light and dark themes that follow the system
+
+Covers come from each book folder's `cover.jpg`. Books without one get a generated cover.
 
 ## What gets scanned
 
@@ -43,7 +63,7 @@ Excluded from scanning:
 
 ## Book conversion
 
-Press `c` on a selected book to convert it to another format. Conversion options are shown based on which tools are installed:
+Select a book and press `c` (TUI) or `C` (GUI) to convert it to another format. Conversion options are shown based on which tools are installed:
 
 - **kepubify** — used for EPUB → KEPUB conversion. Install from [pgaskin.net/kepubify](https://pgaskin.net/kepubify/)
 - **ebook-convert** (Calibre) — used for all other conversions (EPUB, PDF, MOBI, AZW3, KEPUB, DOCX, TXT). Included with [Calibre](https://calibre-ebook.com/)
@@ -52,10 +72,11 @@ Only formats you don't already have are offered. If neither tool is installed, t
 
 ## Build from source
 
-Rulibre ships two frontends from a single workspace:
+The workspace has three crates:
 
-- **TUI** — the ratatui terminal interface, published on crates.io
-- **GUI** — Tauri 2 + Leptos desktop window (source-only)
+- `crates/rulibre-core` — library scanning, metadata, conversion and device transfer
+- `crates/rulibre` — the ratatui TUI
+- `crates/rulibre-gui` — the Tauri 2 + Leptos GUI
 
 ### TUI
 
@@ -70,16 +91,6 @@ cargo run -p rulibre
 ```
 
 ### GUI
-
-The desktop app shows your library as a cover grid or a sortable list, with:
-
-- an always-visible search field (`/` or `⌘F`), plus format and author filters in the sidebar
-- a details panel with the cover, metadata, tags and description (`Space` toggles it)
-- convert (`C`) and send to e-reader (`T`); you can also drag a book onto the device card
-- arrow-key navigation, `G` to switch between grid and list, `Esc` to clear filters or close panels
-- light and dark themes that follow the system
-
-Covers come from each book folder's `cover.jpg`. Books without one get a generated cover.
 
 Prerequisites:
 
@@ -102,6 +113,15 @@ Release build:
 cd crates/rulibre-gui
 cargo tauri build
 ```
+
+## Releasing
+
+Two GitHub workflows handle this:
+
+- **[CI](.github/workflows/ci.yml)** runs on every pull request into `dev` or `main`. It checks that all versions match and builds the TUI and GUI on Linux and macOS (TUI also on Windows). It never publishes.
+- **[Release](.github/workflows/release.yml)** runs when a pull request is merged into `main`. If `v<version>` doesn't exist yet, it publishes `rulibre-core`, `rulibre` and `rulibre-gui` to crates.io, then creates the `v<version>` tag and GitHub release.
+
+To release, bump `version` in the root `Cargo.toml` (both `workspace.package` and the `rulibre-core` entry in `workspace.dependencies`) and in `crates/rulibre-gui/tauri.conf.json`, and merge that into `main`. Merging without a version bump only builds. Publishing needs a `CARGO_REGISTRY_TOKEN` repository secret.
 
 ## Extra tools
 

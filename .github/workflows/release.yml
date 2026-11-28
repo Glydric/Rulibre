@@ -1,0 +1,76 @@
+name: Release
+
+# Runs on every push to main (i.e. a merged pull request). If `v<version>`
+# doesn't exist yet, publishes rulibre-core, rulibre (TUI) and rulibre-gui to
+# crates.io and creates the `v<version>` tag and GitHub release. Bump the
+# version in the pull request to release; otherwise this does nothing.
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    name: Check for a new version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      release: ${{ steps.check.outputs.release }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: check
+        run: |
+          version=$(.github/scripts/check-versions.sh)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
+            echo "v$version is already released; nothing to publish"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  publish:
+    name: Publish v${{ needs.version.outputs.version }}
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    # macOS: Tauri's build script rewrites gen/schemas/ for the host platform,
+    # and only the macOS schema is committed, so verification passes here
+    # without "source directory was modified by build.rs".
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk
+
+      # The GUI crate ships the prebuilt frontend in dist/ (embedded at compile
+      # time by tauri::generate_context!), so it must exist before packaging.
+      - name: Build GUI frontend
+        working-directory: crates/rulibre-gui
+        run: trunk build --release
+
+      # Builds and verifies each crate, then publishes rulibre-core, rulibre
+      # and rulibre-gui in dependency order. --allow-dirty is needed because
+      # dist/ is untracked (gitignored).
+      - name: Publish to crates.io
+        run: cargo publish --workspace --locked --allow-dirty
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+      - name: Tag and create GitHub release
+        run: gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}

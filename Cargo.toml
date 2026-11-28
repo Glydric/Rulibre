@@ -8,7 +8,7 @@ members = [
 default-members = ["crates/rulibre-core", "crates/rulibre"]
 
 [workspace.package]
-version = "0.1.2"
+version = "1.0.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/Glydric/Rulibre"
@@ -19,6 +19,7 @@ keywords = ["calibre", "ebook", "kindle", "kobo", "ereader"]
 categories = ["command-line-utilities"]
 
 [workspace.dependencies]
+rulibre-core = { path = "crates/rulibre-core", version = "1.0.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
