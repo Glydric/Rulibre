@@ -122,7 +122,7 @@ cargo tauri build
 
 Two GitHub workflows handle this:
 
-- **[CI](.github/workflows/ci.yml)** runs on every pull request into `dev` or `main`. It checks that all versions match and builds the TUI and GUI on Linux and macOS (TUI also on Windows). It never publishes.
+- **[CI](.github/workflows/ci.yml)** runs on every pull request into `dev` or `main`. It checks that all versions match, runs `cargo fmt --check`, type-checks the TUI and GUI (native and wasm) and runs the tests. It doesn't produce release builds and never publishes.
 - **[Release](.github/workflows/release.yml)** runs when a pull request is merged into `main`. If `v<version>` doesn't exist yet, it publishes `rulibre-core`, `rulibre` and `rulibre-gui` to crates.io, then creates the `v<version>` tag and GitHub release.
 
 To release, bump `version` in the root `Cargo.toml` (both `workspace.package` and the `rulibre-core` entry in `workspace.dependencies`) and in `crates/rulibre-gui/tauri.conf.json`, and merge that into `main`. Merging without a version bump only builds. Publishing needs a `CARGO_REGISTRY_TOKEN` repository secret.
