@@ -28,10 +28,6 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         frontend: [tui, gui]
-        exclude:
-          # tauri-build needs an .ico icon to embed a Windows resource file.
-          - os: windows-latest
-            frontend: gui
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5

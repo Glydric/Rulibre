@@ -2,8 +2,9 @@ name: Release
 
 # Runs on every push to main (i.e. a merged pull request). If `v<version>`
 # doesn't exist yet, publishes rulibre-core, rulibre (TUI) and rulibre-gui to
-# crates.io and creates the `v<version>` tag and GitHub release. Bump the
-# version in the pull request to release; otherwise this does nothing.
+# crates.io, creates the `v<version>` tag and GitHub release, and attaches GUI
+# installers for macOS, Windows and Linux to it. Bump the version in the pull
+# request to release; otherwise this does nothing.
 on:
   push:
     branches: [main]
@@ -72,5 +73,70 @@ jobs:
       - name: Tag and create GitHub release
         run: gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes
         env:
+          VERSION: ${{ needs.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+
+  installers:
+    name: GUI installers (${{ matrix.name }})
+    needs: [version, publish]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-latest
+            targets: aarch64-apple-darwin,x86_64-apple-darwin,wasm32-unknown-unknown
+            args: --target universal-apple-darwin
+            bundle-dir: target/universal-apple-darwin/release/bundle
+          - name: Windows
+            os: windows-latest
+            targets: wasm32-unknown-unknown
+            args: ""
+            bundle-dir: target/release/bundle
+          # Oldest supported Ubuntu, so the .deb and AppImage link against an
+          # older glibc and run on more distributions.
+          - name: Linux
+            os: ubuntu-22.04
+            targets: wasm32-unknown-unknown
+            args: ""
+            bundle-dir: target/release/bundle
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: installers
+      - name: Install Tauri system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk,tauri-cli
+
+      # beforeBuildCommand in tauri.conf.json builds the frontend with Trunk.
+      - name: Build installers
+        working-directory: crates/rulibre-gui
+        run: cargo tauri build --ci ${{ matrix.args }}
+
+      - name: Upload installers to the release
+        shell: bash
+        run: |
+          shopt -s nullglob
+          files=("$BUNDLE_DIR"/dmg/*.dmg "$BUNDLE_DIR"/msi/*.msi "$BUNDLE_DIR"/nsis/*.exe \
+                 "$BUNDLE_DIR"/deb/*.deb "$BUNDLE_DIR"/rpm/*.rpm "$BUNDLE_DIR"/appimage/*.AppImage)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "no installers found in $BUNDLE_DIR" >&2
+            exit 1
+          fi
+          gh release upload "v$VERSION" "${files[@]}" --clobber
+        env:
+          BUNDLE_DIR: ${{ matrix.bundle-dir }}
           VERSION: ${{ needs.version.outputs.version }}
           GH_TOKEN: ${{ github.token }}
