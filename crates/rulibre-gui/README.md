@@ -4,6 +4,10 @@ A lightweight desktop replacement for Calibre: browse your existing Calibre libr
 
 ## Install
 
+Download the installer for your system from the [latest GitHub release](https://github.com/Glydric/Rulibre/releases/latest): `.dmg` for macOS, `.msi` or `.exe` for Windows, `.deb`, `.rpm` or `.AppImage` for Linux. The macOS build isn't notarized, so the first time, right-click the app and choose **Open**.
+
+Or build it from source:
+
 ```
 cargo install rulibre-gui
 rulibre-gui
@@ -11,7 +15,7 @@ rulibre-gui
 
 - **macOS:** no extra dependencies.
 - **Linux:** install the WebKitGTK development packages first (Debian/Ubuntu: `sudo apt install libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev`).
-- **Windows:** not supported yet.
+- **Windows:** needs the WebView2 runtime, which ships with Windows 10 and 11.
 
 On first run you'll be asked for your Calibre library path; it's saved to your system config directory and shared with the [`rulibre`](https://crates.io/crates/rulibre) TUI.
 

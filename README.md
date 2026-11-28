@@ -1,3 +1,5 @@
+<img src="assets/icon.svg" alt="" width="96" align="right" />
+
 # Rulibre
 
 I got tired of Calibre's old, complex interface and its heavy storage footprint. All I really needed was a way to browse my library and transfer books to my e-reader, so I built a lightweight, drop-in replacement that works with your existing Calibre library structure. I also added things I found lacking or too complicated to use in Calibre, like instant book search.
@@ -11,14 +13,16 @@ Rulibre comes in two flavours that share the same library code:
 
 ## Install
 
-Both versions are on crates.io:
+Prebuilt GUI installers for macOS (`.dmg`), Windows (`.msi`, `.exe`) and Linux (`.deb`, `.rpm`, `.AppImage`) are attached to each [GitHub release](https://github.com/Glydric/Rulibre/releases/latest).
+
+Both versions are also on crates.io:
 
 ```
 cargo install rulibre       # TUI
 cargo install rulibre-gui   # GUI
 ```
 
-The TUI is a single, dependency-free binary. The GUI needs the WebKitGTK development packages on Linux (Debian/Ubuntu: `sudo apt install libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev`) and is not built for Windows yet.
+The TUI is a single, dependency-free binary. The GUI needs the WebKitGTK development packages on Linux (Debian/Ubuntu: `sudo apt install libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev`) when built from source.
 
 On first run, you'll be prompted for your Calibre library path. The path is saved to your system default config path and shared by both versions.
 
