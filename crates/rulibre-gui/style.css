@@ -544,11 +544,19 @@ code {
     overflow-y: auto;
 }
 
+/* grid_layout.rs reads these three and sets --grid-cols / --card-w, sized for
+   the library with the details panel open. Toggling the panel then only
+   widens or narrows the gaps. The fallbacks apply until it has measured. */
 .book-grid {
+    --card-min: 140px;
+    --grid-gap-x: 22px;
+    --grid-pad-x: 24px;
+
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-    gap: 26px 22px;
-    padding: 12px 24px 32px;
+    grid-template-columns: repeat(var(--grid-cols, auto-fill), var(--card-w, minmax(var(--card-min), 1fr)));
+    justify-content: space-between;
+    gap: 26px var(--grid-gap-x);
+    padding: 12px var(--grid-pad-x) 32px;
 }
 
 .book-card {

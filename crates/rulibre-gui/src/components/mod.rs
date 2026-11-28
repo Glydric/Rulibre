@@ -1,6 +1,7 @@
 pub mod context_menu;
 pub mod convert;
 pub mod cover;
+pub mod grid_layout;
 pub mod icons;
 pub mod inspector;
 pub mod library;

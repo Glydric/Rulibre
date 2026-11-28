@@ -3,6 +3,7 @@ use web_sys::{DragEvent, MouseEvent};
 
 use crate::actions;
 use crate::components::cover::Cover;
+use crate::components::grid_layout::use_grid_layout;
 use crate::components::icons;
 use crate::components::sidebar::BOOK_DRAG_TYPE;
 use crate::state::{AppState, ContextMenuData, SortKey, ViewMode};
@@ -163,8 +164,10 @@ fn book_key(book: &Book) -> String {
 #[component]
 fn BookGrid() -> impl IntoView {
     let state = expect_context::<AppState>();
+    let grid = NodeRef::new();
+    let layout = use_grid_layout(grid);
     view! {
-        <div class="book-grid" role="listbox" aria-label="Books">
+        <div class="book-grid" role="listbox" aria-label="Books" node_ref=grid style=layout>
             <For each=move || state.library.filtered.get() key=book_key
                 children=move |book| book_card(state, book) />
         </div>
