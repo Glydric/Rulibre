@@ -18,16 +18,18 @@ pub fn Inspector() -> impl IntoView {
         }
     };
 
+    // Always mounted so it can slide both ways; CSS hides it once closed.
     view! {
-        <Show when=open fallback=|| ()>
-            <aside class="inspector" aria-label="Book details">
+        <aside class="inspector" class:is-open=open aria-label="Book details"
+            aria-hidden=move || (!open()).to_string()>
+            <div class="inspector__panel">
                 <button class="icon-button inspector__close" title="Close details (Esc)"
                     on:click=move |_| state.ui.inspector_open.set(false)>
                     {icons::close()}
                 </button>
                 <div class="inspector__scroll">{body}</div>
-            </aside>
-        </Show>
+            </div>
+        </aside>
     }
 }
 

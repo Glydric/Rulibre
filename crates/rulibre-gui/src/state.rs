@@ -8,6 +8,7 @@ pub enum Mode {
     Setup,
     Library,
     Convert,
+    Settings,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -33,14 +34,14 @@ pub enum SortKey {
     Title,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ContextMenuData {
     pub x: i32,
     pub y: i32,
     pub book: Book,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Notice {
     pub id: u32,
     pub result: Result<String, String>,

@@ -34,7 +34,7 @@ pub fn Setup() -> impl IntoView {
                     {icons::folder()}
                     <span>"Drop the library folder here"</span>
                 </div>
-                <PathField />
+                <PathField label="Or type its path" autofocus=true />
                 <SetupActions />
             </form>
         </main>
@@ -61,15 +61,16 @@ fn SetupActions() -> impl IntoView {
     }
 }
 
+/// Library path input bound to the setup state, shared by setup and settings.
 #[component]
-fn PathField() -> impl IntoView {
+pub fn PathField(label: &'static str, #[prop(optional)] autofocus: bool) -> impl IntoView {
     let state = expect_context::<AppState>();
     let setup = state.setup;
 
     view! {
         <label class="field">
-            <span class="field__label">"Or type its path"</span>
-            <input class="field__input" type="text" autofocus=true spellcheck="false"
+            <span class="field__label">{label}</span>
+            <input class="field__input" type="text" autofocus=autofocus spellcheck="false"
                 autocomplete="off" placeholder="~/Calibre Library"
                 class:is-invalid=move || setup.error.get().is_some()
                 prop:value=move || setup.input.get()

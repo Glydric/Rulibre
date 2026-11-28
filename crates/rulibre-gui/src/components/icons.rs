@@ -57,3 +57,9 @@ pub fn folder() -> impl IntoView {
 pub fn info() -> impl IntoView {
     icon("M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13ZM8 7.5v3.5M8 5h.01")
 }
+
+pub fn settings() -> impl IntoView {
+    icon(
+        "M8 10.25a2.25 2.25 0 1 0 0-4.5 2.25 2.25 0 0 0 0 4.5ZM8 1.5v1.75M8 12.75v1.75M1.5 8h1.75M12.75 8h1.75M3.4 3.4l1.25 1.25M11.35 11.35l1.25 1.25M3.4 12.6l1.25-1.25M11.35 4.65l1.25-1.25",
+    )
+}

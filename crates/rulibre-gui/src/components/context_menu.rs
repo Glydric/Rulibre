@@ -2,6 +2,7 @@ use leptos::prelude::*;
 
 use crate::actions;
 use crate::components::icons;
+use crate::components::presence::{latest_some, use_presence};
 use crate::state::AppState;
 use crate::types::Book;
 
@@ -9,15 +10,18 @@ use crate::types::Book;
 pub fn ContextMenu() -> impl IntoView {
     let state = expect_context::<AppState>();
     let menu = state.ui.context_menu;
+    let shown = latest_some(menu);
+    let presence = use_presence(move || menu.with(Option::is_some));
     let close = move || menu.set(None);
 
     move || {
-        let data = menu.get()?;
+        let data = shown.get().filter(|_| presence.mounted.get())?;
         let style = format!("left:{}px;top:{}px", data.x, data.y);
         Some(view! {
-            <div class="context-overlay" on:click=move |_| close()
+            <div class="context-overlay" class:is-leaving=presence.leaving
+                on:click=move |_| close()
                 on:contextmenu=move |ev| { ev.prevent_default(); close(); }></div>
-            <div class="context-menu" role="menu" style=style>
+            <div class="context-menu" class:is-leaving=presence.leaving role="menu" style=style>
                 {items(state, data.book)}
             </div>
         })

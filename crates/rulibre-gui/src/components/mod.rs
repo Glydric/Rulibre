@@ -5,6 +5,8 @@ pub mod icons;
 pub mod inspector;
 pub mod library;
 pub mod notification;
+pub mod presence;
+pub mod settings;
 pub mod setup;
 pub mod sidebar;
 pub mod toolbar;
