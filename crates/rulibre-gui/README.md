@@ -1,0 +1,30 @@
+# Rulibre (GUI)
+
+A lightweight desktop replacement for Calibre: browse your existing Calibre library as a cover grid and send books to your e-reader. Built with Tauri 2 and Leptos.
+
+## Install
+
+```
+cargo install rulibre-gui
+rulibre-gui
+```
+
+- **macOS:** no extra dependencies.
+- **Linux:** install the WebKitGTK development packages first (Debian/Ubuntu: `sudo apt install libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev`).
+- **Windows:** not supported yet.
+
+On first run you'll be asked for your Calibre library path; it's saved to your system config directory and shared with the [`rulibre`](https://crates.io/crates/rulibre) TUI.
+
+## Features
+
+- Library as a cover grid or a sortable list (`G` switches between them)
+- An always-visible search field (`/` or `⌘F`), plus format and author filters in the sidebar
+- A details panel with the cover, metadata, tags and description (`Space` toggles it)
+- Convert (`C`) with [kepubify](https://pgaskin.net/kepubify/) or Calibre's `ebook-convert`
+- Send to a connected Kobo or Kindle (`T`), or drag a book onto the device card
+- Arrow-key navigation, `Esc` to clear filters or close panels
+- Light and dark themes that follow the system
+
+Covers come from each book folder's `cover.jpg`; books without one get a generated cover.
+
+More details in the [project README](https://github.com/Glydric/Rulibre#readme).

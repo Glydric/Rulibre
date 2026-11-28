@@ -6,7 +6,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
-description.workspace = true
+description = "Desktop app for your Calibre library: browse a cover grid, search, convert and send books to your e-reader. A lightweight Calibre replacement."
+readme = "README.md"
 keywords.workspace = true
 categories = ["gui"]
 # `dist/` is the Trunk-built frontend that `tauri::generate_context!` embeds at
@@ -23,6 +24,7 @@ include = [
     "/Trunk.toml",
     "/index.html",
     "/style.css",
+    "/README.md",
 ]
 build = "build.rs"
 
