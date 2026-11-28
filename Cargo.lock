@@ -3875,7 +3875,7 @@ dependencies = [
 
 [[package]]
 name = "rulibre"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "crossterm",
  "ratatui",
@@ -3884,7 +3884,7 @@ dependencies = [
 
 [[package]]
 name = "rulibre-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "dirs",
  "roxmltree",
@@ -3894,7 +3894,7 @@ dependencies = [
 
 [[package]]
 name = "rulibre-gui"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "console_error_panic_hook",
  "gloo-events",

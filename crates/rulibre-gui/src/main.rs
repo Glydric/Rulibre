@@ -70,6 +70,7 @@ fn run() {
             commands::convert_book,
             commands::send_to_device,
             commands::current_device,
+            commands::frontend_log,
         ])
         .run(tauri::generate_context!())
         .expect("error while running rulibre GUI");
