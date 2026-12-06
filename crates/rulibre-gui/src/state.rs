@@ -151,6 +151,8 @@ pub struct LibraryState {
     pub sort: RwSignal<SortKey>,
     /// Selected book, tracked by path so filtering never shifts it.
     pub selected: RwSignal<Option<String>>,
+    /// True while book files are dragged over the library view.
+    pub drop_hover: RwSignal<bool>,
     pub filtered: Memo<Vec<Book>>,
 }
 
@@ -182,6 +184,7 @@ impl Default for LibraryState {
             author_filter,
             sort,
             selected: RwSignal::new(None),
+            drop_hover: RwSignal::new(false),
             filtered,
         }
     }

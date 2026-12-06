@@ -539,6 +539,15 @@ code {
     background: var(--accent-soft);
 }
 
+/* A drop of book files: the whole view answers, because the drop is not
+   aimed at one card — the import decides where the book lands. */
+.library.is-drop-target .library__scroll {
+    outline: 2px dashed var(--accent);
+    outline-offset: -10px;
+    border-radius: var(--radius-l);
+    background: var(--accent-soft);
+}
+
 .library__scroll {
     flex: 1;
     min-height: 0;

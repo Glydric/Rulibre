@@ -125,6 +125,12 @@ pub fn draw_status_bar(app: &App, frame: &mut Frame, area: Rect) {
             s.push(Span::raw(" close"));
             s
         }
+        Mode::Import => vec![
+            Span::styled(" enter", Style::new().fg(Color::Yellow).bold()),
+            Span::raw(" import  "),
+            Span::styled("esc", Style::new().fg(Color::Yellow).bold()),
+            Span::raw(" cancel"),
+        ],
         Mode::Convert => vec![
             Span::styled(" w", Style::new().fg(Color::Yellow).bold()),
             Span::raw("/"),
@@ -153,6 +159,8 @@ pub fn draw_status_bar(app: &App, frame: &mut Frame, area: Rect) {
                 Span::raw(" detail  "),
                 Span::styled("c", Style::new().fg(Color::Yellow).bold()),
                 Span::raw(" convert  "),
+                Span::styled("i", Style::new().fg(Color::Yellow).bold()),
+                Span::raw(" import  "),
             ];
             if has_device {
                 s.extend(send_hint_spans());

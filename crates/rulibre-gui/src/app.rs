@@ -129,22 +129,37 @@ fn install_device_listener(state: AppState) {
     });
 }
 
-/// Folders dropped from Finder/Explorer arrive as native Tauri events, not DOM drops.
-/// Both the setup screen and the settings sheet accept a library folder.
+/// Dropped paths arrive as native Tauri events, not DOM drops. The setup
+/// screen and the settings sheet take a library folder; the library view takes
+/// book files and imports them into the library, without Calibre.
 fn install_folder_drop(state: AppState) {
     let accepts_folder =
         move || matches!(state.ui.mode.get_untracked(), Mode::Setup | Mode::Settings);
+    let accepts_files = move || state.ui.mode.get_untracked() == Mode::Library;
+
     ipc::listen("tauri://drag-enter", move |p: DragDropPayload| {
         state
             .setup
             .dragging
             .set(accepts_folder() && !p.paths.is_empty());
+        state
+            .library
+            .drop_hover
+            .set(accepts_files() && !p.paths.is_empty());
     });
     ipc::listen("tauri://drag-leave", move |_: Option<()>| {
         state.setup.dragging.set(false);
+        state.library.drop_hover.set(false);
     });
     ipc::listen("tauri://drag-drop", move |p: DragDropPayload| {
         state.setup.dragging.set(false);
+        let importing = accepts_files();
+        state.library.drop_hover.set(false);
+
+        if importing {
+            actions::import_dropped(state, p.paths);
+            return;
+        }
         let Some(path) = p.paths.into_iter().next().filter(|_| accepts_folder()) else {
             return;
         };

@@ -2,7 +2,9 @@ use std::io;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
+use crossterm::event::{
+    self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+};
 use ratatui::{
     DefaultTerminal, Frame,
     layout::{Constraint, Layout, Rect},
@@ -17,6 +19,7 @@ use rulibre_core::scanner::{self, Book};
 use super::views;
 use super::views::convert::ConvertState;
 use super::views::detail::DetailState;
+use super::views::import::ImportState;
 use super::views::notification::NotificationState;
 use super::views::setup::SetupState;
 
@@ -27,6 +30,7 @@ pub(crate) enum Mode {
     Search,
     Detail,
     Convert,
+    Import,
 }
 
 #[derive(PartialEq)]
@@ -47,6 +51,8 @@ pub struct App {
     pub(crate) setup: SetupState,
     pub(crate) detail: DetailState,
     pub(crate) convert: ConvertState,
+    pub(crate) import: ImportState,
+    pub(crate) library_path: Option<String>,
     pub(crate) notification: NotificationState,
     pub(crate) device: DeviceState,
 }
@@ -73,6 +79,8 @@ impl App {
                     setup: SetupState::default(),
                     detail: DetailState::default(),
                     convert: ConvertState::default(),
+                    import: ImportState::default(),
+                    library_path: Some(cfg.library_path.clone()),
                     notification: NotificationState::default(),
                     device: DeviceState::default(),
                 }
@@ -89,6 +97,8 @@ impl App {
                 setup: SetupState::default(),
                 detail: DetailState::default(),
                 convert: ConvertState::default(),
+                import: ImportState::default(),
+                library_path: None,
                 notification: NotificationState::default(),
                 device: DeviceState::default(),
             },
@@ -119,7 +129,7 @@ impl App {
 
             match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
-                    if self.handle_key(key.code) {
+                    if self.handle_key(key) {
                         return Ok(());
                     }
                 }
@@ -141,7 +151,9 @@ impl App {
     }
 
     /// Returns `true` if the app should quit.
-    fn handle_key(&mut self, code: KeyCode) -> bool {
+    fn handle_key(&mut self, key: KeyEvent) -> bool {
+        let code = key.code;
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match self.mode {
             Mode::Normal => match code {
                 KeyCode::Char('q') | KeyCode::Esc => return true,
@@ -154,11 +166,13 @@ impl App {
                 KeyCode::Enter => self.open_detail(),
                 KeyCode::Char('c') => views::convert::enter(self),
                 KeyCode::Char('t') => self.send_to_device(),
+                KeyCode::Char('i') => views::import::enter(self),
                 _ => {}
             },
-            Mode::Setup => return views::setup::handle_key(self, code),
+            Mode::Setup => return views::setup::handle_key(self, code, ctrl),
             Mode::Search => views::search::handle_key(self, code),
             Mode::Convert => views::convert::handle_key(self, code),
+            Mode::Import => views::import::handle_key(self, code),
             Mode::Detail => views::detail::handle_key(self, code),
         }
         false
@@ -312,6 +326,10 @@ impl App {
             Mode::Convert => {
                 views::table::draw(self, frame, chunks[0]);
                 views::convert::draw(self, frame);
+            }
+            Mode::Import => {
+                views::table::draw(self, frame, chunks[0]);
+                views::import::draw(self, frame);
             }
             _ => {
                 views::table::draw(self, frame, chunks[0]);

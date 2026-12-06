@@ -87,3 +87,12 @@ pub struct ConvertOk {
     pub message: String,
     pub new_formats: String,
 }
+
+/// Outcome of dropping book files onto the library view.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ImportOutcome {
+    pub message: String,
+    pub ok: bool,
+    /// True when the library changed and the view has to be rescanned.
+    pub changed: bool,
+}

@@ -70,6 +70,9 @@ fn run() {
             commands::convert_book,
             commands::send_to_device,
             commands::current_device,
+            commands::import_books,
+            commands::create_library,
+            commands::can_create_library,
             commands::frontend_log,
         ])
         .run(tauri::generate_context!())
