@@ -534,6 +534,42 @@ fn a_failed_import_leaves_no_directory_and_no_row() {
 }
 
 #[test]
+fn a_format_that_cannot_be_recorded_leaves_no_orphan_file() {
+    let (dir, mut library) = new_library("merge-rollback");
+    let epub = dir.join("The Hobbit.epub");
+    hobbit_epub(&epub);
+    library.import(&epub).expect("import epub");
+
+    // The format row cannot be written, so the copied PDF must not survive.
+    let conn = rusqlite::Connection::open(library.path().join("metadata.db")).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER fail_data BEFORE INSERT ON data \
+         BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END;",
+    )
+    .unwrap();
+    drop(conn);
+
+    let pdf = dir.join("The Hobbit.pdf");
+    write_pdf(&pdf, "The Hobbit", "J.R.R. Tolkien");
+    let mut reopened = Library::open(library.path()).expect("reopen");
+    let err = reopened.import(&pdf).unwrap_err();
+    assert!(err.contains("Cannot"), "{err}");
+
+    let book_dir = library.path().join("J.R.R. Tolkien").join("The Hobbit (1)");
+    let files: Vec<String> = fs::read_dir(&book_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(files.len(), 3, "{files:?}");
+    assert!(!files.iter().any(|f| f.ends_with(".pdf")), "{files:?}");
+    // The original book is untouched.
+    assert_eq!(scanner::scan_library(library.path())[0].formats, "EPUB");
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_book_joining_a_series_gets_the_next_index() {
     let (dir, mut library) = new_library("series");
     let first = dir.join("One.epub");

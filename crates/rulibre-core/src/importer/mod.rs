@@ -317,17 +317,18 @@ impl Library {
             .execute_batch("BEGIN IMMEDIATE")
             .map_err(|e| format!("The library is busy (is Calibre open?): {e}"))?;
 
-        let outcome = self.write_book(file, &format, &metadata);
-        match outcome {
-            Ok(book) => {
+        match self.write_book(file, &format, &metadata) {
+            Ok(written) => {
                 if let Err(err) = self.conn.execute_batch("COMMIT") {
                     // The files are already on disk; the rows are not. Take the
-                    // files back out so the library stays consistent.
+                    // files back out so the library stays consistent. The book
+                    // directory is known here, since the rolled-back row can no
+                    // longer be looked up.
                     let _ = self.conn.execute_batch("ROLLBACK");
-                    self.remove_book_dir(book.id);
+                    written.undo();
                     return Err(format!("Cannot save to the library: {err}"));
                 }
-                Ok(book)
+                Ok(written.book)
             }
             Err(err) => {
                 let _ = self.conn.execute_batch("ROLLBACK");
@@ -362,7 +363,7 @@ impl Library {
         file: &Path,
         format: &str,
         metadata: &BookMetadata,
-    ) -> Result<ImportedBook, String> {
+    ) -> Result<Written, String> {
         let name = file
             .file_stem()
             .unwrap_or_default()
@@ -464,11 +465,15 @@ impl Library {
         });
         let _ = fs::write(book_dir.join(OPF_FILE), opf);
 
-        Ok(ImportedBook {
-            name,
-            title: metadata.title.clone(),
-            id,
-            kind: ImportKind::Added,
+        Ok(Written {
+            book: ImportedBook {
+                name,
+                title: metadata.title.clone(),
+                id,
+                kind: ImportKind::Added,
+            },
+            new_dir: Some(book_dir),
+            new_file: None,
         })
     }
 
@@ -768,7 +773,7 @@ impl Library {
         file: &Path,
         format: &str,
         name: &str,
-    ) -> Result<ImportedBook, String> {
+    ) -> Result<Written, String> {
         let title: String = self
             .conn
             .query_row(
@@ -787,11 +792,15 @@ impl Library {
             )
             .map_err(|e| format!("Cannot read the formats: {e}"))?;
         if already > 0 {
-            return Ok(ImportedBook {
-                name: name.to_string(),
-                title,
-                id: existing.id,
-                kind: ImportKind::Duplicate,
+            return Ok(Written {
+                book: ImportedBook {
+                    name: name.to_string(),
+                    title,
+                    id: existing.id,
+                    kind: ImportKind::Duplicate,
+                },
+                new_dir: None,
+                new_file: None,
             });
         }
 
@@ -819,28 +828,17 @@ impl Library {
             );
         }
 
-        Ok(ImportedBook {
-            name: name.to_string(),
-            title,
-            id: existing.id,
-            kind: ImportKind::Merged,
+        Ok(Written {
+            book: ImportedBook {
+                name: name.to_string(),
+                title,
+                id: existing.id,
+                kind: ImportKind::Merged,
+            },
+            new_dir: None,
+            // The record's own folder is untouched; only the new file is ours.
+            new_file: Some(dest),
         })
-    }
-
-    /// Best-effort cleanup of a book directory after a failed commit.
-    fn remove_book_dir(&self, id: i64) {
-        let dir: Option<String> = self
-            .conn
-            .query_row("SELECT path FROM books WHERE id = ?1", params![id], |row| {
-                row.get(0)
-            })
-            .optional()
-            .ok()
-            .flatten();
-        let Some(dir) = dir else {
-            return;
-        };
-        remove_book_dir(&self.path.join(dir));
     }
 }
 
@@ -870,6 +868,30 @@ fn remove_book_dir(book_dir: &Path) {
         && fs::read_dir(parent).is_ok_and(|mut entries| entries.next().is_none())
     {
         let _ = fs::remove_dir(parent);
+    }
+}
+
+/// A book the importer just wrote, plus the files that are now on disk.
+///
+/// The files are carried out of the transaction so the caller can undo the copy
+/// if the commit itself fails: the rows are gone by then, so the library can no
+/// longer tell us what to remove.
+struct Written {
+    book: ImportedBook,
+    /// The whole book folder, for a newly created record.
+    new_dir: Option<PathBuf>,
+    /// A single format file, for a format added to an existing record.
+    new_file: Option<PathBuf>,
+}
+
+impl Written {
+    /// Removes what this import put on disk, leaving an existing record intact.
+    fn undo(&self) {
+        if let Some(dir) = &self.new_dir {
+            remove_book_dir(dir);
+        } else if let Some(file) = &self.new_file {
+            let _ = fs::remove_file(file);
+        }
     }
 }
 
