@@ -1,0 +1,890 @@
+//! Importing books into a Calibre library without Calibre.
+//!
+//! This is the writer side of the library format: Rulibre puts a book into
+//! `{author}/{title (id)}/`, registers it in `metadata.db`, writes `cover.jpg`
+//! and `metadata.opf`, and leaves the library valid for Calibre and for our own
+//! scanner. No `calibredb`, no `ebook-convert`, no Calibre installation.
+//!
+//! The rules followed here are Calibre's (they are the on-disk format, not
+//! implementation details): directory and file naming, `sort`/`author_sort`
+//! strings, `data.name` without the extension, one transaction per book, and
+//! the SQL functions the library's triggers call. What Calibre would put in a
+//! column we cannot know (a rating, a custom column) is simply left empty.
+//!
+//! Writing is transactional: files are copied first, then the row is inserted,
+//! and any failure rolls the transaction back and removes the directory, so a
+//! failed import leaves no trace. `BEGIN IMMEDIATE` plus Calibre's 10-second
+//! busy timeout means a library Calibre has open at the same time is respected
+//! rather than broken.
+
+pub mod bookfile;
+pub mod opf;
+pub mod schema;
+pub mod sqlfn;
+pub mod text;
+pub mod uuid;
+
+#[cfg(test)]
+#[path = "../../tests/fixture/mod.rs"]
+mod testbook;
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use bookfile::BookMetadata;
+
+/// Formats Rulibre will copy into a library.
+///
+/// Metadata is parsed for EPUB and PDF; everything else is imported with its
+/// file name as the title, which is exactly what Calibre does for a format it
+/// has no metadata reader for.
+const IMPORTABLE: &[&str] = &[
+    "epub", "pdf", "mobi", "azw3", "azw", "docx", "txt", "cbz", "cbr", "fb2", "rtf", "html", "htm",
+    "odt", "lit", "pdb", "prc", "snb", "tcr",
+];
+
+/// Calibre's `PATH_LIMIT` for a single path component on this platform.
+#[cfg(windows)]
+const PATH_LIMIT: usize = 40;
+#[cfg(not(windows))]
+const PATH_LIMIT: usize = 100;
+
+/// Calibre's `pubdate` for "no publication date".
+const UNDEFINED_DATE: &str = "0101-01-01 00:00:00+00:00";
+
+/// Calibre waits this long for a lock held by another process.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
+
+const COVER_FILE: &str = "cover.jpg";
+const OPF_FILE: &str = "metadata.opf";
+
+/// True when the file name carries a format the importer accepts.
+pub fn is_importable(path: &Path) -> bool {
+    extension(path).is_some_and(|ext| IMPORTABLE.contains(&ext.as_str()))
+}
+
+/// Lower-case extension, with `kepub.epub` treated as `epub`.
+fn extension(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_string_lossy().to_lowercase();
+    let ext = name.rsplit('.').next()?;
+    if ext.is_empty() || !name.contains('.') {
+        return None;
+    }
+    Some(ext.to_string())
+}
+
+/// What happened to one file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportKind {
+    /// A new book record was created.
+    Added,
+    /// The book was already there and the format was added to that record.
+    Merged,
+    /// The book and this format were both already there; nothing changed.
+    Duplicate,
+}
+
+/// One file the importer looked at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportedBook {
+    /// What the user recognises: the file name without its extension.
+    pub name: String,
+    /// The title stored in the library.
+    pub title: String,
+    /// Book id in `metadata.db`.
+    pub id: i64,
+    pub kind: ImportKind,
+}
+
+impl ImportedBook {
+    pub fn message(&self) -> String {
+        match self.kind {
+            ImportKind::Added => format!("Imported \"{}\"", self.name),
+            ImportKind::Merged => format!(
+                "Added a new format to \"{}\" (already in the library)",
+                self.name
+            ),
+            ImportKind::Duplicate => format!("\"{}\" is already in the library", self.name),
+        }
+    }
+}
+
+/// Result of a batch import; the UI shows every outcome.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImportSummary {
+    pub imported: Vec<String>,
+    pub merged: Vec<String>,
+    pub duplicates: Vec<String>,
+    pub failed: Vec<String>,
+}
+
+impl ImportSummary {
+    /// True when nothing failed (duplicates are a normal outcome).
+    pub fn is_clean(&self) -> bool {
+        self.failed.is_empty()
+    }
+
+    /// True when nothing at all was written to the library.
+    pub fn is_noop(&self) -> bool {
+        self.imported.is_empty() && self.merged.is_empty()
+    }
+
+    /// One line for a toast or a TUI notification.
+    pub fn message(&self) -> String {
+        let mut parts = Vec::new();
+        match self.imported.len() {
+            0 => {}
+            1 => parts.push(format!("Imported \"{}\"", self.imported[0])),
+            n => parts.push(format!("Imported {n} books")),
+        }
+        match self.merged.len() {
+            0 => {}
+            1 => parts.push(format!("added a format to \"{}\"", self.merged[0])),
+            n => parts.push(format!("added a format to {n} books")),
+        }
+        match self.duplicates.len() {
+            0 => {}
+            1 => parts.push(format!("\"{}\" already in the library", self.duplicates[0])),
+            n => parts.push(format!("{n} books already in the library")),
+        }
+        if let Some(first) = self.failed.first() {
+            parts.push(match self.failed.len() {
+                1 => format!("failed — {first}"),
+                n => format!("{n} failed — {first}"),
+            });
+        }
+        if parts.is_empty() {
+            return "No books to import".to_string();
+        }
+        let mut message = parts.join("; ");
+        if let Some(first) = message.get_mut(0..1) {
+            first.make_ascii_uppercase();
+        }
+        message
+    }
+}
+
+/// An open library that Rulibre can write into.
+pub struct Library {
+    path: PathBuf,
+    conn: Connection,
+}
+
+impl std::fmt::Debug for Library {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Library").field("path", &self.path).finish()
+    }
+}
+
+impl Library {
+    /// Opens `path` for importing, checking that it is a library we understand.
+    ///
+    /// A library written by a newer Calibre (a higher `user_version`) is
+    /// refused rather than guessed at, and a directory that is not a library at
+    /// all is refused before anything is written.
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let db = path.join("metadata.db");
+        if !path.is_dir() {
+            return Err(format!(
+                "Library folder not found: {} (expected a folder with metadata.db)",
+                path.display()
+            ));
+        }
+        if !db.is_file() {
+            return Err(format!(
+                "Not a Calibre library (no metadata.db in {}). Use \"Create library\" to start an empty one.",
+                path.display()
+            ));
+        }
+
+        let conn =
+            Connection::open(&db).map_err(|e| format!("Cannot open {}: {e}", db.display()))?;
+        conn.busy_timeout(BUSY_TIMEOUT)
+            .map_err(|e| format!("Cannot configure {}: {e}", db.display()))?;
+        sqlfn::register(&conn).map_err(|e| format!("Cannot prepare {}: {e}", db.display()))?;
+
+        let version = schema::user_version(&conn)
+            .map_err(|e| format!("{} is not a Calibre database: {e}", db.display()))?;
+        if version == 0 {
+            return Err(format!(
+                "{} has no Calibre schema (user_version 0)",
+                db.display()
+            ));
+        }
+        if version > schema::SCHEMA_VERSION {
+            return Err(format!(
+                "This library was written by a newer Calibre (schema {version}, Rulibre understands {})",
+                schema::SCHEMA_VERSION
+            ));
+        }
+        let missing = schema::missing_tables(&conn)
+            .map_err(|e| format!("Cannot read the schema of {}: {e}", db.display()))?;
+        if !missing.is_empty() {
+            return Err(format!(
+                "{} is not a Calibre library: missing table(s) {}",
+                db.display(),
+                missing.join(", ")
+            ));
+        }
+
+        Ok(Self {
+            path: path.to_path_buf(),
+            conn,
+        })
+    }
+
+    /// Creates an empty Calibre library in `path`.
+    ///
+    /// The directory is created if needed. An existing `metadata.db` is never
+    /// overwritten — that would be data loss — so pointing at a library by
+    /// mistake is an error, not a wipe.
+    pub fn create(path: &Path) -> Result<Self, String> {
+        let db = path.join("metadata.db");
+        if db.exists() {
+            return Err(format!(
+                "{} already has a metadata.db — open it instead of creating a new library",
+                path.display()
+            ));
+        }
+        fs::create_dir_all(path).map_err(|e| format!("Cannot create {}: {e}", path.display()))?;
+
+        let conn =
+            Connection::open(&db).map_err(|e| format!("Cannot create {}: {e}", db.display()))?;
+        conn.busy_timeout(BUSY_TIMEOUT)
+            .map_err(|e| format!("Cannot configure {}: {e}", db.display()))?;
+        sqlfn::register(&conn).map_err(|e| format!("Cannot prepare {}: {e}", db.display()))?;
+        conn.execute_batch("BEGIN IMMEDIATE")
+            .map_err(|e| format!("Cannot write to {}: {e}", db.display()))?;
+        let created = schema::create(&conn)
+            .and_then(|()| schema::seed_library_rows(&conn, &uuid::random()))
+            .and_then(|()| conn.execute_batch("COMMIT"));
+        if let Err(err) = created {
+            let _ = conn.execute_batch("ROLLBACK");
+            drop(conn);
+            // The half-written file is ours and worthless: remove it so a retry
+            // starts clean instead of tripping over a broken database.
+            let _ = fs::remove_file(&db);
+            return Err(format!(
+                "Cannot create a library in {}: {err}",
+                path.display()
+            ));
+        }
+
+        Ok(Self {
+            path: path.to_path_buf(),
+            conn,
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Imports one file, all or nothing.
+    pub fn import(&mut self, file: &Path) -> Result<ImportedBook, String> {
+        if !file.is_file() {
+            return Err(format!("Not a file: {}", file.display()));
+        }
+        if !is_importable(file) {
+            return Err(format!(
+                "Unsupported format: {}",
+                file.file_name().unwrap_or_default().to_string_lossy()
+            ));
+        }
+
+        let format = extension(file)
+            .ok_or_else(|| format!("Unsupported format: {}", file.display()))?
+            .to_uppercase();
+        let metadata = bookfile::read(file);
+
+        // Nothing is written until the whole book fits in a transaction.
+        self.conn
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(|e| format!("The library is busy (is Calibre open?): {e}"))?;
+
+        let outcome = self.write_book(file, &format, &metadata);
+        match outcome {
+            Ok(book) => {
+                if let Err(err) = self.conn.execute_batch("COMMIT") {
+                    // The files are already on disk; the rows are not. Take the
+                    // files back out so the library stays consistent.
+                    let _ = self.conn.execute_batch("ROLLBACK");
+                    self.remove_book_dir(book.id);
+                    return Err(format!("Cannot save to the library: {err}"));
+                }
+                Ok(book)
+            }
+            Err(err) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                Err(err)
+            }
+        }
+    }
+
+    /// Imports several files, reporting each outcome. One bad file never
+    /// aborts the rest of a drop.
+    pub fn import_all(&mut self, files: &[PathBuf]) -> ImportSummary {
+        let mut summary = ImportSummary::default();
+        for file in files {
+            match self.import(file) {
+                Ok(book) => match book.kind {
+                    ImportKind::Added => summary.imported.push(book.name),
+                    ImportKind::Merged => summary.merged.push(book.name),
+                    ImportKind::Duplicate => summary.duplicates.push(book.name),
+                },
+                Err(reason) => summary.failed.push(format!(
+                    "{}: {reason}",
+                    file.file_name().unwrap_or_default().to_string_lossy()
+                )),
+            }
+        }
+        summary
+    }
+
+    /// The body of an import, inside the transaction.
+    fn write_book(
+        &self,
+        file: &Path,
+        format: &str,
+        metadata: &BookMetadata,
+    ) -> Result<ImportedBook, String> {
+        let name = file
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+
+        // An existing record for the same book: add the format to it, or report
+        // it as a duplicate. This is Calibre's automerge, restricted to the
+        // unambiguous case (same title and same authors).
+        if let Some(existing) = self.find_existing(metadata)? {
+            return self.merge_into(existing, file, format, &name);
+        }
+
+        let id = self.next_book_id()?;
+        let authors = metadata.authors.clone();
+        let author_sort = text::authors_sort(&authors);
+        let language = metadata.language.clone();
+        let title_sort = text::title_sort(&metadata.title, language.as_deref());
+        let series_index = self.series_index(metadata)?;
+        let dir = self.book_dir(id, &metadata.title, &authors);
+        let file_name = self.book_file_name(&metadata.title, &authors, format);
+
+        // Files first: a failed copy leaves only an empty-ish directory, which
+        // the rollback path removes. The database never references a file that
+        // is not there.
+        let book_dir = self.path.join(&dir);
+        let copy_result = fs::create_dir_all(&book_dir)
+            .map_err(|e| format!("Cannot create {}: {e}", book_dir.display()))
+            .and_then(|()| {
+                fs::copy(
+                    file,
+                    book_dir.join(format!("{file_name}.{}", format.to_lowercase())),
+                )
+                .map_err(|e| format!("Cannot copy {}: {e}", file.display()))
+            })
+            .and_then(|size| {
+                if let Some(cover) = &metadata.cover {
+                    fs::write(book_dir.join(COVER_FILE), cover)
+                        .map_err(|e| format!("Cannot write the cover: {e}"))?;
+                }
+                Ok(size)
+            });
+        let size = match copy_result {
+            Ok(size) => size,
+            Err(err) => {
+                remove_book_dir(&book_dir);
+                return Err(err);
+            }
+        };
+
+        let timestamp = now(&self.conn);
+        let insert = self.insert_rows(
+            id,
+            &dir,
+            metadata,
+            &author_sort,
+            &title_sort,
+            series_index,
+            format,
+            &file_name,
+            size,
+            metadata.cover.is_some(),
+        );
+        if let Err(err) = insert {
+            remove_book_dir(&book_dir);
+            return Err(err);
+        }
+
+        // `books_insert_trg` fills `sort` and `uuid` with the *trigger's*
+        // language rules and a random UUID. Our values are better (the book's
+        // own language for sorting, the UUID the EPUB declares), and an UPDATE
+        // of these columns does not re-fire the trigger.
+        let uuid = metadata
+            .identifiers
+            .iter()
+            .find(|(kind, _)| kind == "uuid")
+            .map(|(_, value)| value.clone())
+            .unwrap_or_else(uuid::random);
+        if let Err(err) = self.conn.execute(
+            "UPDATE books SET sort = ?1, uuid = ?2 WHERE id = ?3",
+            params![title_sort, uuid, id],
+        ) {
+            remove_book_dir(&book_dir);
+            return Err(format!("Cannot finish the book record: {err}"));
+        }
+
+        // The OPF is a backup copy; a failure to write it must not fail the
+        // import (Calibre regenerates it from the database on demand).
+        let opf = opf::render(&opf::OpfBook {
+            id,
+            title: &metadata.title,
+            title_sort: &title_sort,
+            authors: &authors,
+            author_sort: &author_sort,
+            uuid: &uuid,
+            timestamp: &timestamp,
+            meta: metadata,
+            language: language.as_deref(),
+        });
+        let _ = fs::write(book_dir.join(OPF_FILE), opf);
+
+        Ok(ImportedBook {
+            name,
+            title: metadata.title.clone(),
+            id,
+            kind: ImportKind::Added,
+        })
+    }
+
+    /// Inserts the `books` row and every link row for a new book.
+    #[allow(clippy::too_many_arguments)]
+    fn insert_rows(
+        &self,
+        id: i64,
+        dir: &str,
+        metadata: &BookMetadata,
+        author_sort: &str,
+        title_sort: &str,
+        series_index: f64,
+        format: &str,
+        file_name: &str,
+        size: u64,
+        has_cover: bool,
+    ) -> Result<(), String> {
+        let pubdate = metadata
+            .pubdate
+            .as_ref()
+            .map(|date| format!("{date} 00:00:00+00:00"))
+            .unwrap_or_else(|| UNDEFINED_DATE.to_string());
+        let timestamp = now(&self.conn);
+        let db_err = |e: rusqlite::Error| format!("Cannot write the book record: {e}");
+
+        self.conn
+            .execute(
+                "INSERT INTO books (id, title, sort, timestamp, pubdate, series_index, \
+                 author_sort, path, uuid, has_cover, last_modified) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '', ?9, ?10)",
+                params![
+                    id,
+                    metadata.title,
+                    title_sort,
+                    timestamp,
+                    pubdate,
+                    series_index,
+                    author_sort,
+                    dir,
+                    i64::from(has_cover),
+                    timestamp,
+                ],
+            )
+            .map_err(db_err)?;
+
+        for author in &metadata.authors {
+            let author_id =
+                self.ensure_item("authors", author, Some(&text::author_sort(author)))?;
+            self.conn
+                .execute(
+                    "INSERT OR IGNORE INTO books_authors_link (book, author) VALUES (?1, ?2)",
+                    params![id, author_id],
+                )
+                .map_err(db_err)?;
+        }
+
+        self.conn
+            .execute(
+                "INSERT INTO data (book, format, uncompressed_size, name) VALUES (?1, ?2, ?3, ?4)",
+                params![id, format, size as i64, file_name],
+            )
+            .map_err(db_err)?;
+
+        if let Some(language) = &metadata.language {
+            let language_id = self.ensure_item_with("languages", "lang_code", language, None)?;
+            self.conn
+                .execute(
+                    "INSERT OR IGNORE INTO books_languages_link (book, lang_code, item_order) \
+                     VALUES (?1, ?2, 0)",
+                    params![id, language_id],
+                )
+                .map_err(db_err)?;
+        }
+        if let Some(series) = &metadata.series {
+            let sort = text::title_sort(series, metadata.language.as_deref());
+            let series_id = self.ensure_item("series", series, Some(&sort))?;
+            self.conn
+                .execute(
+                    "INSERT OR IGNORE INTO books_series_link (book, series) VALUES (?1, ?2)",
+                    params![id, series_id],
+                )
+                .map_err(db_err)?;
+        }
+        if let Some(publisher) = &metadata.publisher {
+            let publisher_id = self.ensure_item("publishers", publisher, None)?;
+            self.conn
+                .execute(
+                    "INSERT OR IGNORE INTO books_publishers_link (book, publisher) VALUES (?1, ?2)",
+                    params![id, publisher_id],
+                )
+                .map_err(db_err)?;
+        }
+        for tag in &metadata.tags {
+            let tag_id = self.ensure_item("tags", tag, None)?;
+            self.conn
+                .execute(
+                    "INSERT OR IGNORE INTO books_tags_link (book, tag) VALUES (?1, ?2)",
+                    params![id, tag_id],
+                )
+                .map_err(db_err)?;
+        }
+        if let Some(description) = &metadata.description {
+            self.conn
+                .execute(
+                    "INSERT OR REPLACE INTO comments (book, text) VALUES (?1, ?2)",
+                    params![id, description],
+                )
+                .map_err(db_err)?;
+        }
+        for (kind, value) in &metadata.identifiers {
+            if kind == "uuid" {
+                continue;
+            }
+            self.conn
+                .execute(
+                    "INSERT OR IGNORE INTO identifiers (book, type, val) VALUES (?1, ?2, ?3)",
+                    params![id, kind, value],
+                )
+                .map_err(db_err)?;
+        }
+        Ok(())
+    }
+
+    /// Id of a row in a lookup table, inserting it when it is new.
+    ///
+    /// `sort` is only written on insert; an existing row keeps the sort string
+    /// the user may have set by hand in Calibre.
+    fn ensure_item(&self, table: &str, name: &str, sort: Option<&str>) -> Result<i64, String> {
+        self.ensure_item_with(table, "name", name, sort)
+    }
+
+    /// Like [`Self::ensure_item`] for a lookup table whose value column is not
+    /// called `name` (`languages` uses `lang_code`).
+    fn ensure_item_with(
+        &self,
+        table: &str,
+        column: &str,
+        name: &str,
+        sort: Option<&str>,
+    ) -> Result<i64, String> {
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                &format!("SELECT id FROM {table} WHERE {column} = ?1"),
+                params![name],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("Cannot read {table}: {e}"))?;
+        if let Some(id) = found {
+            return Ok(id);
+        }
+        let inserted = match sort {
+            Some(sort) => self.conn.execute(
+                &format!("INSERT INTO {table} ({column}, sort) VALUES (?1, ?2)"),
+                params![name, sort],
+            ),
+            // `languages` has no `sort` column; its value column is `lang_code`.
+            None => self.conn.execute(
+                &format!("INSERT INTO {table} ({column}) VALUES (?1)"),
+                params![name],
+            ),
+        };
+        inserted.map_err(|e| format!("Cannot add {name} to {table}: {e}"))?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// The next series number for a book joining an existing series.
+    ///
+    /// Calibre does the same when a book arrives without a series index: it
+    /// appends the book after the last one in that series.
+    fn series_index(&self, metadata: &BookMetadata) -> Result<f64, String> {
+        if let Some(index) = metadata.series_index.filter(|index| *index > 0.0) {
+            return Ok(index);
+        }
+        let Some(series) = &metadata.series else {
+            return Ok(1.0);
+        };
+        let max: Option<f64> = self
+            .conn
+            .query_row(
+                "SELECT MAX(b.series_index) FROM books b \
+                 JOIN books_series_link l ON l.book = b.id \
+                 JOIN series s ON s.id = l.series WHERE s.name = ?1",
+                params![series],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("Cannot read the series: {e}"))?
+            .flatten();
+        Ok(max.map_or(1.0, |value| value + 1.0))
+    }
+
+    /// The next book id, so the directory name can carry it.
+    ///
+    /// `AUTOINCREMENT` means the id is `MAX(id) + 1` even after deletions, which
+    /// is why this is read before the insert instead of using the rowid after.
+    fn next_book_id(&self) -> Result<i64, String> {
+        let max: Option<i64> = self
+            .conn
+            .query_row("SELECT MAX(id) FROM books", [], |row| row.get(0))
+            .map_err(|e| format!("Cannot read the library: {e}"))?;
+        Ok(max.unwrap_or(0) + 1)
+    }
+
+    /// `{author}/{title} ({id})`, with Calibre's sanising and length limits.
+    fn book_dir(&self, id: i64, title: &str, authors: &[String]) -> String {
+        let suffix = format!(" ({id})");
+        let limit = PATH_LIMIT
+            .saturating_sub(suffix.len() / 2)
+            .saturating_sub(2);
+        let author = authors
+            .first()
+            .map(|a| text::sanitize_component(a, limit))
+            .unwrap_or_else(|| "Unknown".to_string());
+        let author = text::avoid_reserved_name(author);
+        let title = text::sanitize_component(title, limit);
+        format!("{author}/{title}{suffix}")
+    }
+
+    /// `Title - Author`, the file name Calibre gives a format inside its folder.
+    fn book_file_name(&self, title: &str, authors: &[String], format: &str) -> String {
+        // Calibre keeps at least 14 characters of extension room.
+        let ext_len = (format.len() + 1).max(14);
+        let limit = PATH_LIMIT.saturating_sub(ext_len).saturating_sub(2) / 2;
+        let author = authors
+            .first()
+            .map(|a| text::sanitize_component(a, limit))
+            .unwrap_or_else(|| "Unknown".to_string());
+        let title = text::sanitize_component(title, limit);
+        format!("{title} - {author}")
+    }
+
+    /// A book record with the same title and the same authors, if there is one.
+    fn find_existing(&self, metadata: &BookMetadata) -> Result<Option<ExistingBook>, String> {
+        let wanted = text::fuzzy_title(&metadata.title);
+        if wanted.is_empty() {
+            return Ok(None);
+        }
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, title, path FROM books")
+            .map_err(|e| format!("Cannot read the library: {e}"))?;
+        let candidates = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|e| format!("Cannot read the library: {e}"))?;
+
+        let wanted_authors = sorted_authors(&metadata.authors);
+        for candidate in candidates {
+            let (id, title, path) =
+                candidate.map_err(|e| format!("Cannot read the library: {e}"))?;
+            if text::fuzzy_title(&title) != wanted {
+                continue;
+            }
+            let existing_authors = self.book_authors(id)?;
+            if sorted_authors(&existing_authors) == wanted_authors {
+                return Ok(Some(ExistingBook { id, path }));
+            }
+        }
+        Ok(None)
+    }
+
+    fn book_authors(&self, book: i64) -> Result<Vec<String>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT a.name FROM authors a JOIN books_authors_link l ON l.author = a.id \
+                 WHERE l.book = ?1",
+            )
+            .map_err(|e| format!("Cannot read the authors: {e}"))?;
+        let names = stmt
+            .query_map(params![book], |row| row.get::<_, String>(0))
+            .map_err(|e| format!("Cannot read the authors: {e}"))?;
+        names
+            .collect::<rusqlite::Result<Vec<String>>>()
+            .map_err(|e| format!("Cannot read the authors: {e}"))
+    }
+
+    /// Adds a format to an existing book record, or reports a duplicate.
+    fn merge_into(
+        &self,
+        existing: ExistingBook,
+        file: &Path,
+        format: &str,
+        name: &str,
+    ) -> Result<ImportedBook, String> {
+        let title: String = self
+            .conn
+            .query_row(
+                "SELECT title FROM books WHERE id = ?1",
+                params![existing.id],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("Cannot read the book: {e}"))?;
+
+        let already: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM data WHERE book = ?1 AND format = ?2",
+                params![existing.id, format],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("Cannot read the formats: {e}"))?;
+        if already > 0 {
+            return Ok(ImportedBook {
+                name: name.to_string(),
+                title,
+                id: existing.id,
+                kind: ImportKind::Duplicate,
+            });
+        }
+
+        // Keep Calibre's naming: the file is named after the record it lands in,
+        // not after the file the user dropped.
+        let authors = self.book_authors(existing.id)?;
+        let file_name = self.book_file_name(&title, &authors, format);
+        let dir = self.path.join(&existing.path);
+        let dest = dir.join(format!("{file_name}.{}", format.to_lowercase()));
+        fs::create_dir_all(&dir).map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
+        let size =
+            fs::copy(file, &dest).map_err(|e| format!("Cannot copy {}: {e}", file.display()))?;
+        let written = self.conn.execute(
+            "INSERT INTO data (book, format, uncompressed_size, name) VALUES (?1, ?2, ?3, ?4)",
+            params![existing.id, format, size as i64, file_name],
+        );
+        if let Err(err) = written {
+            let _ = fs::remove_file(&dest);
+            return Err(format!("Cannot record the new format: {err}"));
+        }
+        let _ = self.conn.execute(
+            "UPDATE books SET last_modified = ?1 WHERE id = ?2",
+            params![now(&self.conn), existing.id],
+        );
+
+        Ok(ImportedBook {
+            name: name.to_string(),
+            title,
+            id: existing.id,
+            kind: ImportKind::Merged,
+        })
+    }
+
+    /// Best-effort cleanup of a book directory after a failed commit.
+    fn remove_book_dir(&self, id: i64) {
+        let dir: Option<String> = self
+            .conn
+            .query_row("SELECT path FROM books WHERE id = ?1", params![id], |row| {
+                row.get(0)
+            })
+            .optional()
+            .ok()
+            .flatten();
+        let Some(dir) = dir else {
+            return;
+        };
+        remove_book_dir(&self.path.join(dir));
+    }
+}
+
+/// Removes a book directory, and its author directory when that is left empty.
+///
+/// Used on the failure path only: a half-written book must not leave a folder
+/// (or an empty author folder) behind for the next scan to trip over.
+fn remove_book_dir(book_dir: &Path) {
+    let _ = fs::remove_dir_all(book_dir);
+    if let Some(parent) = book_dir.parent()
+        && fs::read_dir(parent).is_ok_and(|mut entries| entries.next().is_none())
+    {
+        let _ = fs::remove_dir(parent);
+    }
+}
+
+struct ExistingBook {
+    id: i64,
+    path: String,
+}
+
+/// Authors compared as a case-insensitive set, so "A & B" matches "B & A".
+fn sorted_authors(authors: &[String]) -> Vec<String> {
+    let mut sorted: Vec<String> = authors
+        .iter()
+        .map(|a| a.trim().to_lowercase())
+        .filter(|a| !a.is_empty())
+        .collect();
+    sorted.sort();
+    sorted.dedup();
+    sorted
+}
+
+/// The timestamp format Calibre writes: UTC with microseconds.
+///
+/// Computed by the library connection itself, so no date crate is needed, no
+/// second SQLite handle is opened, and the value always matches what a Calibre
+/// library contains.
+fn now(conn: &Connection) -> String {
+    conn.query_row(
+        "SELECT strftime('%Y-%m-%d %H:%M:%f', 'now') || '+00:00'",
+        [],
+        |row| row.get::<_, String>(0),
+    )
+    .unwrap_or_else(|_| "2000-01-01 00:00:00+00:00".to_string())
+}
+
+/// True when `path` is a directory Rulibre can create a library in.
+pub fn can_create_library(path: &Path) -> bool {
+    if path.join("metadata.db").exists() {
+        return false;
+    }
+    if !path.exists() {
+        return true;
+    }
+    if !path.is_dir() {
+        return false;
+    }
+    // Only an empty folder (or one with nothing but dot-files) is safe to turn
+    // into a library: anything else is a folder the user did not mean.
+    fs::read_dir(path).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .all(|entry| entry.file_name().to_string_lossy().starts_with('.'))
+    })
+}

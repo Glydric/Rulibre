@@ -25,3 +25,11 @@ serde_json = "1"
 toml = "1"
 dirs = "6"
 roxmltree = "0.21"
+# Writes `metadata.db` directly, so Rulibre imports books without Calibre.
+# `bundled` compiles SQLite from source (no system libsqlite3 dependency) and
+# enables FTS5, which the Calibre schema needs for `annotations_fts`.
+rusqlite = { version = "0.43", features = ["bundled", "functions"] }
+# Reads EPUB archives: the OPF metadata and the cover image.
+flate2 = "1.1"
+# UUIDs for `books.uuid`, the same column Calibre fills with `uuid4()`.
+getrandom = "0.3"

@@ -18,6 +18,9 @@ serde = { workspace = true }
 toml = { workspace = true }
 dirs = { workspace = true }
 roxmltree = { workspace = true }
+rusqlite = { workspace = true }
+flate2 = { workspace = true }
+getrandom = { workspace = true }
 
 [[bin]]
 name = "scan_metadata"

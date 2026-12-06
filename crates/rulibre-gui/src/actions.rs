@@ -64,9 +64,9 @@ pub fn submit_setup(state: AppState, input: String) {
 
 /// Imports book files dropped onto the library view.
 ///
-/// Only files Calibre can ingest are sent; anything else (a dropped folder,
-/// a cover image) is reported and skipped, so a stray file never fails the
-/// whole drop.
+/// Rulibre writes the library itself, so no Calibre installation is involved.
+/// Anything that is not a book (a dropped folder, a cover image) is reported
+/// and skipped, so a stray file never fails the whole drop.
 pub fn import_dropped(state: AppState, paths: Vec<String>) {
     let Some(library_path) = state.library.path.get_untracked() else {
         state.ui.notify(Err("Open a library first.".to_string()));
@@ -83,11 +83,31 @@ pub fn import_dropped(state: AppState, paths: Vec<String>) {
                 } else {
                     Err(outcome.message)
                 });
-                if outcome.ok {
+                if outcome.changed {
                     refresh_library(state, library_path).await;
                 }
             }
             Err(err) => state.ui.notify(Err(err)),
+        }
+    });
+}
+
+/// Turns the folder typed on the setup screen into a new, empty library.
+pub fn create_library(state: AppState, input: String) {
+    if state.setup.busy.get_untracked() {
+        return;
+    }
+    state.setup.busy.set(true);
+    state.setup.error.set(None);
+    spawn_local(async move {
+        let created = match ipc::create_library(input).await {
+            Ok(path) => ipc::save_config(path.clone()).await.map(|()| path),
+            Err(err) => Err(err),
+        };
+        state.setup.busy.set(false);
+        match created {
+            Ok(path) => open_library(state, path).await,
+            Err(err) => state.setup.error.set(Some(err)),
         }
     });
 }

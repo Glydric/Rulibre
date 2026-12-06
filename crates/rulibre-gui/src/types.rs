@@ -93,4 +93,6 @@ pub struct ConvertOk {
 pub struct ImportOutcome {
     pub message: String,
     pub ok: bool,
+    /// True when the library changed and the view has to be rescanned.
+    pub changed: bool,
 }

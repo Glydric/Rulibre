@@ -1,157 +1,249 @@
-//! End-to-end import against a real Calibre installation.
+//! Cross-checks the library Rulibre writes against a real Calibre installation.
 //!
-//! `calibredb` is not a build dependency, so the test skips (and says so) when
-//! Calibre is not on `PATH`. When it is, the whole path is exercised: a real
-//! EPUB goes in, Calibre writes `{author}/{title (id)}/` and `metadata.db`, and
-//! the scanner — the only reader the apps use — must see the new book.
+//! Calibre is not a build dependency, so the whole file skips (and says so) when
+//! `calibredb` is not on `PATH`. When it is, Calibre is the judge: it has to
+//! open our library, list the book with the metadata we stored, and report no
+//! problems with the layout. The reverse direction matters too — a library
+//! created by Calibre itself must accept a book from Rulibre.
+//!
+//! Nothing here *uses* Calibre to import: `calibredb add` is only called to
+//! build the "library created by Calibre" fixture.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, MutexGuard};
 
-use rulibre_core::{importer, scanner};
+use rulibre_core::importer::{ImportKind, Library};
 
-/// Writes a minimal, valid EPUB with stored (uncompressed) ZIP entries.
-///
-/// A real EPUB writer would be a dependency; the format only needs a valid
-/// central directory, so the bytes are assembled by hand.
-fn write_epub(path: &Path, title: &str) {
-    let opf = format!(
-        r#"<?xml version="1.0" encoding="utf-8"?>
-<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="id">
-  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:title>{title}</dc:title>
-    <dc:creator>Rulibre</dc:creator>
-    <dc:language>en</dc:language>
-    <dc:identifier id="id">urn:uuid:12345678-1234-5678-1234-567812345678</dc:identifier>
-  </metadata>
-  <manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest>
-  <spine><itemref idref="c1"/></spine>
-</package>"#
-    );
-    let entries: [(&str, &[u8]); 3] = [
-        ("mimetype", b"application/epub+zip"),
-        ("content.opf", opf.as_bytes()),
-        (
-            "c1.xhtml",
-            b"<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>hello</p></body></html>",
-        ),
-    ];
-    std::fs::write(path, zip_stored(&entries)).expect("write epub");
+mod fixture;
+
+use fixture::{Epub, temp_dir, write_epub};
+
+/// Calibre refuses to run twice at once ("another calibre program is
+/// running"), so the tests in this file take turns.
+static CALIBRE: Mutex<()> = Mutex::new(());
+
+fn exclusive() -> MutexGuard<'static, ()> {
+    CALIBRE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn crc32(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for byte in data {
-        crc ^= u32::from(*byte);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-        }
+/// `calibredb` when Calibre is installed, `None` otherwise.
+fn calibredb() -> Option<PathBuf> {
+    // A plain `calibredb` on PATH, or the macOS application bundle, which is
+    // where Calibre puts its CLI when it is installed from the .dmg.
+    if Command::new("calibredb")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        return Some(PathBuf::from("calibredb"));
     }
-    !crc
-}
-
-fn zip_stored(entries: &[(&str, &[u8])]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut directory = Vec::new();
-
-    for (name, data) in entries {
-        let offset = out.len() as u32;
-        let crc = crc32(data);
-        let size = data.len() as u32;
-
-        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes()); // local header
-        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
-        out.extend_from_slice(&0u16.to_le_bytes()); // flags
-        out.extend_from_slice(&0u16.to_le_bytes()); // stored
-        out.extend_from_slice(&0u16.to_le_bytes()); // mod time
-        out.extend_from_slice(&0u16.to_le_bytes()); // mod date
-        out.extend_from_slice(&crc.to_le_bytes());
-        out.extend_from_slice(&size.to_le_bytes());
-        out.extend_from_slice(&size.to_le_bytes());
-        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes()); // extra length
-        out.extend_from_slice(name.as_bytes());
-        out.extend_from_slice(data);
-
-        directory.extend_from_slice(&0x0201_4b50u32.to_le_bytes()); // central header
-        directory.extend_from_slice(&20u16.to_le_bytes()); // made by
-        directory.extend_from_slice(&20u16.to_le_bytes()); // version needed
-        directory.extend_from_slice(&0u16.to_le_bytes()); // flags
-        directory.extend_from_slice(&0u16.to_le_bytes()); // stored
-        directory.extend_from_slice(&0u16.to_le_bytes()); // mod time
-        directory.extend_from_slice(&0u16.to_le_bytes()); // mod date
-        directory.extend_from_slice(&crc.to_le_bytes());
-        directory.extend_from_slice(&size.to_le_bytes());
-        directory.extend_from_slice(&size.to_le_bytes());
-        directory.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        directory.extend_from_slice(&0u16.to_le_bytes()); // extra
-        directory.extend_from_slice(&0u16.to_le_bytes()); // comment
-        directory.extend_from_slice(&0u16.to_le_bytes()); // disk
-        directory.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
-        directory.extend_from_slice(&0u32.to_le_bytes()); // external attrs
-        directory.extend_from_slice(&offset.to_le_bytes());
-        directory.extend_from_slice(name.as_bytes());
+    let bundled = PathBuf::from("/Applications/calibre.app/Contents/MacOS/calibredb");
+    if bundled.is_file()
+        && Command::new(&bundled)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    {
+        return Some(bundled);
     }
-
-    let directory_offset = out.len() as u32;
-    let directory_size = directory.len() as u32;
-    out.extend_from_slice(&directory);
-    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes()); // end of directory
-    out.extend_from_slice(&0u16.to_le_bytes()); // disk
-    out.extend_from_slice(&0u16.to_le_bytes()); // directory disk
-    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-    out.extend_from_slice(&directory_size.to_le_bytes());
-    out.extend_from_slice(&directory_offset.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes()); // comment length
-    out
+    None
 }
 
-fn empty_library(root: &Path) -> PathBuf {
-    let library = root.join("library");
-    std::fs::create_dir_all(&library).expect("create library dir");
-    let restored = Command::new("calibredb")
-        .args(["restore_database", "--really-do-it", "--library-path"])
-        .arg(&library)
+fn run(calibredb: &Path, args: &[&str]) -> (bool, String, String) {
+    let output = Command::new(calibredb)
+        .args(args)
         .output()
         .expect("run calibredb");
-    assert!(
-        restored.status.success(),
-        "restore_database failed: {}",
-        String::from_utf8_lossy(&restored.stderr)
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stdout).to_string(),
+        String::from_utf8_lossy(&output.stderr).to_string(),
+    )
+}
+
+fn hobbit(path: &Path) {
+    write_epub(
+        path,
+        Epub {
+            title: "The Hobbit",
+            authors: &["J.R.R. Tolkien"],
+            language: Some("en"),
+            isbn: Some("9780261102217"),
+            series: Some(("Middle-earth", 1.0)),
+            tags: &["Fantasy"],
+            description: Some("A hobbit goes there and back again."),
+            publisher: Some("Allen & Unwin"),
+            date: Some("1937-09-21"),
+            with_cover: true,
+        },
     );
-    library
 }
 
 #[test]
-fn imported_book_is_scannable_and_a_second_import_is_a_duplicate() {
-    if !importer::available() {
-        eprintln!("skipping: calibredb is not on PATH");
+fn calibre_accepts_a_library_rulibre_created() {
+    let _guard = exclusive();
+    let Some(calibredb) = calibredb() else {
+        eprintln!("skipping: calibredb is not installed");
         return;
+    };
+
+    let dir = temp_dir("live-create");
+    let path = dir.join("library");
+    let mut library = Library::create(&path).expect("create library");
+    let source = dir.join("The Hobbit.epub");
+    hobbit(&source);
+    library.import(&source).expect("import");
+    drop(library);
+
+    let library_path = path.to_string_lossy().to_string();
+
+    // Calibre reads the book back with the metadata we stored.
+    let (ok, stdout, stderr) = run(
+        &calibredb,
+        &[
+            "list",
+            "--for-machine",
+            "--fields",
+            "title,authors,identifiers,series,series_index,publisher,tags,formats",
+            "--library-path",
+            &library_path,
+        ],
+    );
+    assert!(ok, "calibredb list failed: {stderr}");
+    assert!(stdout.contains("The Hobbit"), "{stdout}");
+    assert!(stdout.contains("J.R.R. Tolkien"), "{stdout}");
+    assert!(stdout.contains("9780261102217"), "{stdout}");
+    assert!(stdout.contains("Middle-earth"), "{stdout}");
+    assert!(stdout.contains("Allen & Unwin"), "{stdout}");
+    assert!(stdout.contains("Fantasy"), "{stdout}");
+    // `--for-machine` reports formats as paths; the file name is Calibre's.
+    assert!(
+        stdout.contains("The Hobbit - J.R.R. Tolkien.epub"),
+        "{stdout}"
+    );
+
+    // The book is findable through Calibre's own search, which means its
+    // caches and the `meta` view work on our rows.
+    let (ok, stdout, stderr) = run(
+        &calibredb,
+        &["search", "title:hobbit", "--library-path", &library_path],
+    );
+    assert!(ok, "calibredb search failed: {stderr}");
+    assert!(stdout.contains('1'), "{stdout}");
+
+    // Calibre's own consistency check finds nothing to complain about. The
+    // report lists a heading per category and then the offending entries; an
+    // empty section means the category is clean.
+    let (ok, stdout, stderr) = run(
+        &calibredb,
+        &[
+            "check_library",
+            "--library-path",
+            &library_path,
+            "--report",
+            "invalid_titles,invalid_authors,missing_formats,extra_formats,malformed_formats,\
+             malformed_paths,missing_covers,extra_files",
+        ],
+    );
+    assert!(ok, "calibredb check_library failed: {stderr}");
+    assert_no_problems(&stdout);
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn rulibre_imports_into_a_library_calibre_created() {
+    let _guard = exclusive();
+    let Some(calibredb) = calibredb() else {
+        eprintln!("skipping: calibredb is not installed");
+        return;
+    };
+
+    let dir = temp_dir("live-existing");
+    let path = dir.join("library");
+    std::fs::create_dir_all(&path).unwrap();
+    let library_path = path.to_string_lossy().to_string();
+    let (ok, _, stderr) = run(
+        &calibredb,
+        &[
+            "restore_database",
+            "--really-do-it",
+            "--library-path",
+            &library_path,
+        ],
+    );
+    assert!(ok, "calibredb restore_database failed: {stderr}");
+
+    // Calibre's own triggers and views are now in place; a writer without the
+    // SQL functions Calibre registers cannot even insert a row.
+    let mut library = Library::open(&path).expect("open a Calibre library");
+    let source = dir.join("The Hobbit.epub");
+    hobbit(&source);
+    let imported = library.import(&source).expect("import");
+    assert_eq!(imported.kind, ImportKind::Added);
+    drop(library);
+
+    let (ok, stdout, stderr) = run(
+        &calibredb,
+        &["list", "--for-machine", "--library-path", &library_path],
+    );
+    assert!(ok, "calibredb list failed: {stderr}");
+    assert!(stdout.contains("The Hobbit"), "{stdout}");
+
+    let (ok, stdout, stderr) = run(
+        &calibredb,
+        &[
+            "check_library",
+            "--library-path",
+            &library_path,
+            "--report",
+            "invalid_titles,invalid_authors,missing_formats,malformed_formats,malformed_paths,\
+             missing_covers",
+        ],
+    );
+    assert!(ok, "calibredb check_library failed: {stderr}");
+    assert_no_problems(&stdout);
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Fails when a `check_library` report section has entries under it.
+///
+/// The output is a list of headings, each followed by the offending files (or
+/// nothing at all), so a section is clean when the next line is a heading or
+/// the output ends.
+fn assert_no_problems(report: &str) {
+    let headings = [
+        "Invalid titles",
+        "Invalid authors",
+        "Missing book formats",
+        "Extra book formats",
+        "Unknown files in books",
+        "Missing cover files",
+        "Cover files not in database",
+        "Malformed formats",
+        "Malformed book paths",
+    ];
+    let mut current: Option<&str> = None;
+    let mut problems: Vec<String> = Vec::new();
+    for line in report.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if headings.contains(&trimmed) {
+            current = Some(trimmed);
+            continue;
+        }
+        if let Some(heading) = current {
+            problems.push(format!("{heading}: {trimmed}"));
+        }
     }
-
-    let root = std::env::temp_dir().join(format!("rulibre-import-live-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).expect("create temp dir");
-
-    let library = empty_library(&root);
-    let source = root.join("Smoke Book.epub");
-    write_epub(&source, "Smoke Book");
-
-    let imported = importer::import(&library, &source).expect("first import");
-    assert!(!imported.duplicate, "{imported:?}");
-    assert_eq!(imported.message(), "Imported \"Smoke Book\"");
-
-    let books = scanner::scan_library(&library);
-    assert_eq!(books.len(), 1, "{books:?}");
-    assert_eq!(books[0].title, "Smoke Book");
-    assert_eq!(books[0].formats, "EPUB");
-
-    let again = importer::import(&library, &source).expect("second import");
-    assert!(again.duplicate, "{again:?}");
-    assert_eq!(again.message(), "\"Smoke Book\" is already in the library");
-    assert_eq!(scanner::scan_library(&library).len(), 1, "no copy added");
-
-    std::fs::remove_dir_all(&root).expect("clean temp dir");
+    assert!(
+        problems.is_empty(),
+        "Calibre reports problems: {problems:#?}"
+    );
 }

@@ -97,7 +97,7 @@ fn empty_state(state: AppState) -> impl IntoView {
     } else {
         (
             "This library is empty",
-            "Drop EPUB or PDF files here to import them with Calibre.",
+            "Drop EPUB or PDF files here — Rulibre imports them itself, no Calibre needed.",
         )
     };
     view! {

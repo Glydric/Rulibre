@@ -124,7 +124,8 @@ pub async fn send_to_device(book_path: String, author: String) -> Result<String,
     call("send_to_device", SendArgs { book_path, author }).await
 }
 
-/// Drops book files onto the library: Calibre imports them via `calibredb add`.
+/// Drops book files onto the library. Rulibre writes the library itself, so
+/// this needs no Calibre installation.
 pub async fn import_books(
     library_path: String,
     paths: Vec<String>,
@@ -137,6 +138,16 @@ pub async fn import_books(
         },
     )
     .await
+}
+
+/// Creates an empty library so Rulibre can be used without Calibre.
+pub async fn create_library(path: String) -> Result<String, String> {
+    call("create_library", PathArg { path }).await
+}
+
+/// Whether a folder can become a new library (it is empty or does not exist).
+pub async fn can_create_library(path: String) -> Result<bool, String> {
+    call("can_create_library", PathArg { path }).await
 }
 
 pub async fn current_device() -> Result<Option<Device>, String> {

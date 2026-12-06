@@ -2,7 +2,9 @@ use std::io;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
+use crossterm::event::{
+    self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+};
 use ratatui::{
     DefaultTerminal, Frame,
     layout::{Constraint, Layout, Rect},
@@ -127,7 +129,7 @@ impl App {
 
             match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
-                    if self.handle_key(key.code) {
+                    if self.handle_key(key) {
                         return Ok(());
                     }
                 }
@@ -149,7 +151,9 @@ impl App {
     }
 
     /// Returns `true` if the app should quit.
-    fn handle_key(&mut self, code: KeyCode) -> bool {
+    fn handle_key(&mut self, key: KeyEvent) -> bool {
+        let code = key.code;
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match self.mode {
             Mode::Normal => match code {
                 KeyCode::Char('q') | KeyCode::Esc => return true,
@@ -165,7 +169,7 @@ impl App {
                 KeyCode::Char('i') => views::import::enter(self),
                 _ => {}
             },
-            Mode::Setup => return views::setup::handle_key(self, code),
+            Mode::Setup => return views::setup::handle_key(self, code, ctrl),
             Mode::Search => views::search::handle_key(self, code),
             Mode::Convert => views::convert::handle_key(self, code),
             Mode::Import => views::import::handle_key(self, code),

@@ -10,7 +10,7 @@ use ratatui::{
 };
 
 use rulibre_core::config;
-use rulibre_core::importer;
+use rulibre_core::importer::Library;
 use rulibre_core::scanner;
 
 use crate::app::{App, Mode};
@@ -33,7 +33,7 @@ pub fn draw(app: &App, frame: &mut Frame) {
     frame.render_widget(Clear, box_area);
 
     let block = Block::default()
-        .title(" Import a book (calibredb add) ")
+        .title(" Import a book ")
         .borders(Borders::ALL)
         .border_style(Style::new().fg(Color::LightBlue));
 
@@ -47,7 +47,7 @@ pub fn draw(app: &App, frame: &mut Frame) {
     frame.render_widget(Paragraph::new(input_line), inner);
 
     let message = if app.import.error.is_empty() {
-        "Path to an EPUB, PDF, MOBI… — Calibre copies it into the library".to_string()
+        "Path to an EPUB, PDF, MOBI… — Rulibre copies it into the library".to_string()
     } else {
         app.import.error.clone()
     };
@@ -79,13 +79,12 @@ pub fn draw(app: &App, frame: &mut Frame) {
     );
 }
 
-/// Opens the import prompt. Refuses early when `calibredb` is missing, so the
-/// dialog never promises something the machine cannot do.
+/// Opens the import prompt. Only needs an open library: Rulibre writes the
+/// library itself, so no Calibre installation is involved.
 pub fn enter(app: &mut App) {
-    if !importer::available() {
-        app.notification.set(Err(
-            "calibredb not found — install Calibre to import books".to_string()
-        ));
+    if app.library_path.is_none() {
+        app.notification
+            .set(Err("Open a library first (press s).".to_string()));
         return;
     }
     app.import.input.clear();
@@ -122,7 +121,14 @@ fn submit(app: &mut App) {
         return;
     };
 
-    match importer::import(Path::new(&library), Path::new(&path)) {
+    let mut library = match Library::open(Path::new(&library)) {
+        Ok(library) => library,
+        Err(err) => {
+            app.import.error = err;
+            return;
+        }
+    };
+    match library.import(Path::new(&path)) {
         Ok(book) => {
             app.mode = Mode::Normal;
             rescan(app);

@@ -24,7 +24,9 @@ cargo install rulibre-gui   # GUI
 
 The TUI is a single, dependency-free binary. The GUI needs the WebKitGTK development packages on Linux (Debian/Ubuntu: `sudo apt install libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev`) when built from source.
 
-On first run, you'll be prompted for your Calibre library path. The path is saved to your system default config path and shared by both versions.
+On first run, you'll be prompted for your library path: point Rulibre at an existing Calibre library, or at an empty folder to create a new one. The path is saved to your system default config path and shared by both versions.
+
+**Calibre is optional.** Rulibre reads and writes the Calibre library format directly — it imports books, writes `metadata.db`, `cover.jpg` and `metadata.opf`, and can create an empty library from scratch. A library Rulibre writes opens in Calibre without complaints, and Rulibre can import into a library Calibre manages. Calibre is only needed if you want its conversion engine (`ebook-convert`) or its own editor.
 
 ### Uninstall
 
@@ -41,7 +43,8 @@ cargo uninstall rulibre rulibre-gui
 - Detail panel showing metadata parsed from `metadata.opf` (title, author, publisher, date, language, series, tags, description, identifiers)
 - Convert books between formats (`c` key) using [kepubify](https://pgaskin.net/kepubify/) or Calibre's `ebook-convert`
 - Send books to a connected e-reader (`t` key) — auto-detects Kobo and Kindle mounts
-- Import books into the library (`i` key) via `calibredb add` — Calibre stays the only writer of `metadata.db`
+- Import books into the library (`i` key): Rulibre copies the file in and writes `metadata.db` itself, so **Calibre does not have to be installed**
+- Create a brand-new library in an empty folder (`ctrl-n` on the setup screen) — no Calibre needed to start from scratch
 - Mouse support: click to select books, scroll both panels
 - Keyboard focus switching between table and detail panels
 
@@ -53,7 +56,7 @@ cargo uninstall rulibre rulibre-gui
 - An always-visible search field (`/` or `⌘F`), plus format and author filters in the sidebar
 - A details panel with the cover, metadata, tags and description (`Space` toggles it)
 - Convert (`C`) and send to e-reader (`T`); you can also drag a book onto the device card
-- Import books by dropping EPUB/PDF/MOBI files on the library view (`calibredb add` under the hood)
+- Import books by dropping EPUB/PDF/MOBI files on the library view — Rulibre writes the library itself, so Calibre is optional
 - Arrow-key navigation, `Esc` to clear filters or close panels
 - Light and dark themes that follow the system
 
@@ -66,6 +69,17 @@ The scanner walks `{library}/{author}/{title (id)}/` directories and picks up bo
 Excluded from scanning:
 - `.caltrash/`, `.calnotes/`, `.DS_Store`, `downloaded/` (Calibre internal)
 - `metadata.opf`, `cover.jpg` inside book folders
+
+## Importing books
+
+Rulibre writes the library itself, in the same layout Calibre uses: `{author_sort or author}/{title} ({id})/`, the book file named `Title - Author.ext`, plus `cover.jpg` and `metadata.opf`. One SQLite transaction per book, so a failed import rolls back and leaves nothing behind.
+
+- **Metadata** comes from the file: EPUB is read from its OPF (title, authors, language, ISBN, series, tags, publisher, date, description and the cover image), PDF from its `Info` dictionary. Anything unreadable falls back to the file name as the title, the same way Calibre does.
+- **Duplicates**: a book with the same title and authors is recognised. A format it does not have yet is added to that record; the same format twice is reported as already present and nothing is written.
+- **Safety**: a library written by a newer Calibre (a higher schema version) is refused rather than half-understood, and an existing `metadata.db` is never overwritten.
+- **Calibre open at the same time** is fine: the write takes `BEGIN IMMEDIATE` with Calibre's 10-second busy timeout, so it waits for Calibre's lock instead of breaking it.
+
+The library format is a fact of the ecosystem, not creative work — the schema, the SQL functions the triggers call and the path rules are reimplemented here from the specification. No Calibre (GPLv3) code is part of Rulibre, which stays MIT.
 
 ## Book conversion
 

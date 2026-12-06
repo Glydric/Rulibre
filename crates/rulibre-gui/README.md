@@ -17,7 +17,7 @@ rulibre-gui
 - **Linux:** install the WebKitGTK development packages first (Debian/Ubuntu: `sudo apt install libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev`).
 - **Windows:** needs the WebView2 runtime, which ships with Windows 10 and 11.
 
-On first run you'll be asked for your Calibre library path; it's saved to your system config directory and shared with the [`rulibre`](https://crates.io/crates/rulibre) TUI.
+On first run you'll be asked for your library path — an existing Calibre library, or an empty folder to create a new one; it's saved to your system config directory and shared with the [`rulibre`](https://crates.io/crates/rulibre) TUI. Calibre itself is optional: Rulibre imports books and writes `metadata.db` on its own, and a library it creates opens in Calibre without complaints.
 
 ## Features
 
@@ -26,7 +26,8 @@ On first run you'll be asked for your Calibre library path; it's saved to your s
 - A details panel with the cover, metadata, tags and description (`Space` toggles it)
 - Convert (`C`) with [kepubify](https://pgaskin.net/kepubify/) or Calibre's `ebook-convert`
 - Send to a connected Kobo or Kindle (`T`), or drag a book onto the device card
-- Import books into the library: drop EPUB/PDF/MOBI files anywhere on the library view. Calibre's `calibredb add` does the import, so `metadata.db` stays consistent; needs Calibre installed
+- Import books into the library: drop EPUB/PDF/MOBI files anywhere on the library view. Rulibre writes the library itself — the `{author}/{title (id)}/` folder, `metadata.db`, `cover.jpg` and `metadata.opf` — so **Calibre is not needed**
+- Create a new, empty library from the setup screen ("Create library"), so Rulibre can be used with no Calibre installation at all
 - Arrow-key navigation, `Esc` to clear filters or close panels
 - Light and dark themes that follow the system
 

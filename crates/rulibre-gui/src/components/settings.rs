@@ -51,8 +51,9 @@ fn LibrarySettings() -> impl IntoView {
         <section class="settings__section">
             <h3 class="settings__heading">"Library"</h3>
             <p class="settings__hint">
-                "The Calibre folder that contains "<code>"metadata.db"</code>
-                ". Type its path or drop the folder onto this window."
+                "The folder that contains "<code>"metadata.db"</code>
+                ". Type its path or drop the folder onto this window. "
+                "Rulibre writes to it directly, so Calibre is not required."
             </p>
             <PathField label="Library folder" />
             <div class="settings__actions">

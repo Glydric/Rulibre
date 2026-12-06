@@ -8,6 +8,7 @@ use ratatui::{
 };
 
 use rulibre_core::config;
+use rulibre_core::importer::{self, Library};
 use rulibre_core::scanner;
 
 use crate::app::{App, Mode};
@@ -29,7 +30,7 @@ pub fn draw(app: &App, frame: &mut Frame) {
     let box_area = Rect::new(x, y, box_width, box_height);
 
     let block = Block::default()
-        .title(" Enter Calibre library path ")
+        .title(" Enter library path (Calibre library or an empty folder) ")
         .borders(Borders::ALL)
         .border_style(Style::new().fg(Color::LightBlue));
 
@@ -62,7 +63,9 @@ pub fn draw(app: &App, frame: &mut Frame) {
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled("enter", Style::new().fg(Color::Yellow).bold()),
-            Span::raw(" confirm  "),
+            Span::raw(" open  "),
+            Span::styled("ctrl-n", Style::new().fg(Color::Yellow).bold()),
+            Span::raw(" new library  "),
             Span::styled("esc", Style::new().fg(Color::Yellow).bold()),
             Span::raw(" quit"),
         ])),
@@ -71,9 +74,12 @@ pub fn draw(app: &App, frame: &mut Frame) {
 }
 
 /// Returns `true` if the app should quit.
-pub fn handle_key(app: &mut App, code: KeyCode) -> bool {
+pub fn handle_key(app: &mut App, code: KeyCode, ctrl: bool) -> bool {
     match code {
         KeyCode::Esc => return true,
+        // `ctrl-n` creates an empty library in the folder, so Rulibre is usable
+        // with no Calibre installation at all.
+        KeyCode::Char('n') if ctrl => create_library(app),
         KeyCode::Backspace => {
             app.setup.input.pop();
             app.setup.error.clear();
@@ -92,28 +98,58 @@ pub fn handle_key(app: &mut App, code: KeyCode) -> bool {
                     app.setup.error = format!("Path does not exist: {path}");
                 } else if !config::is_calibre_library(p) {
                     app.setup.error =
-                        "Not a valid Calibre library (missing metadata.db).".to_string();
+                        "No metadata.db here — press ctrl-n to create a new library.".to_string();
                 } else {
-                    let cfg = config::Config {
-                        library_path: path.clone(),
-                    };
-                    cfg.save();
-                    let books = scanner::scan_library(p);
-                    let len = books.len();
-                    app.filtered_books = books.clone();
-                    app.all_books = books;
-                    app.scrollbar_state =
-                        ratatui::widgets::ScrollbarState::new(len.saturating_sub(1));
-                    app.table_state = ratatui::widgets::TableState::default();
-                    if len > 0 {
-                        app.table_state.select(Some(0));
-                    }
-                    app.library_path = Some(path);
-                    app.mode = Mode::Normal;
+                    open_library(app);
                 }
             }
         }
         _ => {}
     }
     false
+}
+
+/// Creates an empty library in the folder typed into the setup prompt.
+fn create_library(app: &mut App) {
+    let path = config::sanitize_path(&app.setup.input);
+    if path.is_empty() {
+        app.setup.error = "No path provided.".to_string();
+        return;
+    }
+    let target = std::path::Path::new(&path);
+    if !importer::can_create_library(target) {
+        app.setup.error = format!(
+            "{} is not an empty folder (or already holds a library)",
+            target.display()
+        );
+        return;
+    }
+    if let Err(err) = Library::create(target) {
+        app.setup.error = err;
+        return;
+    }
+    app.setup.input = path;
+    app.setup.error.clear();
+    open_library(app);
+}
+
+/// Saves the typed path and loads it, once it is known to be a library.
+fn open_library(app: &mut App) {
+    let path = config::sanitize_path(&app.setup.input);
+    let p = std::path::Path::new(&path);
+    let cfg = config::Config {
+        library_path: path.clone(),
+    };
+    cfg.save();
+    let books = scanner::scan_library(p);
+    let len = books.len();
+    app.filtered_books = books.clone();
+    app.all_books = books;
+    app.scrollbar_state = ratatui::widgets::ScrollbarState::new(len.saturating_sub(1));
+    app.table_state = ratatui::widgets::TableState::default();
+    if len > 0 {
+        app.table_state.select(Some(0));
+    }
+    app.library_path = Some(path);
+    app.mode = Mode::Normal;
 }
