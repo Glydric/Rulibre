@@ -18,6 +18,10 @@
 //! rather than broken.
 
 pub mod bookfile;
+pub mod cbz;
+pub mod charset;
+pub mod fb2;
+pub mod mobi;
 pub mod opf;
 pub mod schema;
 pub mod sqlfn;
@@ -40,12 +44,12 @@ use bookfile::BookMetadata;
 
 /// Formats Rulibre will copy into a library.
 ///
-/// Metadata is parsed for EPUB and PDF; everything else is imported with its
-/// file name as the title, which is exactly what Calibre does for a format it
-/// has no metadata reader for.
+/// Metadata is parsed for EPUB, PDF, MOBI/AZW/AZW3, FB2 (and `.fb2.zip`) and
+/// CBZ; everything else is imported with its file name as the title, which is
+/// exactly what Calibre does for a format it has no metadata reader for.
 const IMPORTABLE: &[&str] = &[
-    "epub", "pdf", "mobi", "azw3", "azw", "docx", "txt", "cbz", "cbr", "fb2", "rtf", "html", "htm",
-    "odt", "lit", "pdb", "prc", "snb", "tcr",
+    "epub", "pdf", "mobi", "azw", "azw3", "docx", "txt", "cbz", "cbr", "fb2", "fbz", "rtf", "html",
+    "htm", "odt", "lit", "pdb", "prc", "snb", "tcr",
 ];
 
 /// Calibre's `PATH_LIMIT` for a single path component on this platform.
@@ -68,9 +72,21 @@ pub fn is_importable(path: &Path) -> bool {
     extension(path).is_some_and(|ext| IMPORTABLE.contains(&ext.as_str()))
 }
 
+/// True for `Book.fb2.zip`, which [`extension`] reports as `fb2`.
+fn is_fb2_zip(path: &Path) -> bool {
+    path.file_name()
+        .map(|name| name.to_string_lossy().to_ascii_lowercase())
+        .is_some_and(|name| name.ends_with(".fb2.zip"))
+}
+
 /// Lower-case extension, with `kepub.epub` treated as `epub`.
 fn extension(path: &Path) -> Option<String> {
     let name = path.file_name()?.to_string_lossy().to_lowercase();
+    // `Book.fb2.zip` is an FB2 in an archive: it goes into the library as the
+    // FB2 it holds, which is the format Calibre stores for such a file.
+    if name.ends_with(".fb2.zip") {
+        return Some("fb2".to_string());
+    }
     let ext = name.rsplit('.').next()?;
     if ext.is_empty() || !name.contains('.') {
         return None;
@@ -311,13 +327,37 @@ impl Library {
             .ok_or_else(|| format!("Unsupported format: {}", file.display()))?
             .to_uppercase();
         let metadata = bookfile::read(file);
+        // An `.fb2.zip` goes into the library as the FB2 inside it, the way
+        // Calibre stores one: a ZIP would not open on a reader.
+        let unpacked = if is_fb2_zip(file) {
+            bookfile::unpack_fb2_zip(file)
+        } else {
+            None
+        };
+        let source = unpacked.as_deref().unwrap_or(file);
 
         // Nothing is written until the whole book fits in a transaction.
         self.conn
             .execute_batch("BEGIN IMMEDIATE")
             .map_err(|e| format!("The library is busy (is Calibre open?): {e}"))?;
 
-        match self.write_book(file, &format, &metadata) {
+        let result = self.finish_import(source, &format, &metadata);
+        // The unpacked FB2 is ours and only needed while the file is copied.
+        if let Some(temp) = &unpacked {
+            let _ = fs::remove_file(temp);
+        }
+        result
+    }
+
+    /// The transactional half of [`Library::import`], from the begin to the
+    /// commit.
+    fn finish_import(
+        &mut self,
+        source: &Path,
+        format: &str,
+        metadata: &BookMetadata,
+    ) -> Result<ImportedBook, String> {
+        match self.write_book(source, format, metadata) {
             Ok(written) => {
                 if let Err(err) = self.conn.execute_batch("COMMIT") {
                     // The files are already on disk; the rows are not. Take the

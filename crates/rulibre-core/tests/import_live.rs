@@ -210,6 +210,147 @@ fn rulibre_imports_into_a_library_calibre_created() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn calibre_sees_the_metadata_of_every_format_rulibre_imports() {
+    let _guard = exclusive();
+    let Some(calibredb) = calibredb() else {
+        eprintln!("skipping: calibredb is not installed");
+        return;
+    };
+
+    let dir = temp_dir("live-formats");
+    let path = dir.join("library");
+    let mut library = Library::create(&path).expect("create library");
+
+    // One book per format, each with a title and an author that the file
+    // carries and its name does not — so a fallback would be visible.
+    let mobi = dir.join("download-1.mobi");
+    fixture::write_mobi(
+        &mobi,
+        fixture::Mobi {
+            title: "Mobi Title",
+            authors: &["Mobi Author"],
+            publisher: Some("Mobi Press"),
+            subjects: &["Mobi Tag"],
+            language: Some("en"),
+            with_cover: true,
+            ..fixture::Mobi::default()
+        },
+    );
+    let fb2_authors = [fixture::Fb2Author {
+        first: Some("Фёдор"),
+        last: Some("Достоевский"),
+        ..fixture::Fb2Author::default()
+    }];
+    let fb2 = dir.join("download-2.fb2");
+    fixture::write_fb2(
+        &fb2,
+        fixture::Fb2 {
+            title: "ФБ2 Заголовок",
+            authors: &fb2_authors,
+            genres: &["classic"],
+            lang: Some("ru"),
+            publisher: Some("ФБ2 Издательство"),
+            year: Some("1866"),
+            ..fixture::Fb2::default()
+        },
+        "windows-1251",
+    );
+    let cbz = dir.join("download-3.cbz");
+    let info = fixture::comic_info_xml("Comic Title", "Comic Series", "4", "Comic Writer");
+    fixture::write_cbz(&cbz, Some(&info), 2);
+
+    for source in [&mobi, &fb2, &cbz] {
+        library.import(source).expect("import");
+    }
+    drop(library);
+
+    let library_path = path.to_string_lossy().to_string();
+    let (ok, stdout, stderr) = run(
+        &calibredb,
+        &[
+            "list",
+            "--for-machine",
+            "--fields",
+            "title,authors,publisher,series,series_index,tags,languages,formats",
+            "--library-path",
+            &library_path,
+        ],
+    );
+    assert!(ok, "calibredb list failed: {stderr}");
+
+    // Calibre reads back what Rulibre stored: the metadata came from the file,
+    // not from the name (`download-1`, `download-2`, `download-3`). The JSON
+    // escapes non-ASCII, so the escapes are turned back into text first.
+    let listed = unescape_json(&stdout);
+    for expected in [
+        "Mobi Title",
+        "Mobi Author",
+        "Mobi Press",
+        "Mobi Tag",
+        "ФБ2 Заголовок",
+        "Фёдор Достоевский",
+        "ФБ2 Издательство",
+        "Comic Title",
+        "Comic Writer",
+        "Comic Series",
+    ] {
+        assert!(
+            listed.contains(expected),
+            "{expected} missing from {stdout}"
+        );
+    }
+
+    let (ok, stdout, stderr) = run(
+        &calibredb,
+        &[
+            "check_library",
+            "--library-path",
+            &library_path,
+            "--report",
+            "invalid_titles,invalid_authors,missing_formats,malformed_formats,malformed_paths,\
+             missing_covers",
+        ],
+    );
+    assert!(ok, "calibredb check_library failed: {stderr}");
+    assert_no_problems(&stdout);
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Turns the `\uXXXX` escapes of `--for-machine` JSON back into characters.
+///
+/// `calibredb list --for-machine` writes ASCII-only JSON, so a Cyrillic title
+/// arrives as `\u0424...`; comparing against the text a reader sees needs the
+/// escapes decoded.
+fn unescape_json(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('u') => {
+                let digits: String = chars.by_ref().take(4).collect();
+                match u32::from_str_radix(&digits, 16)
+                    .ok()
+                    .and_then(char::from_u32)
+                {
+                    Some(decoded) => out.push(decoded),
+                    None => out.push_str(&digits),
+                }
+            }
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some(other) => out.push(other),
+            None => {}
+        }
+    }
+    out
+}
+
 /// Fails when a `check_library` report section has entries under it.
 ///
 /// The output is a list of headings, each followed by the offending files (or

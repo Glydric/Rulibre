@@ -74,7 +74,17 @@ Excluded from scanning:
 
 Rulibre writes the library itself, in the same layout Calibre uses: `{author_sort or author}/{title} ({id})/`, the book file named `Title - Author.ext`, plus `cover.jpg` and `metadata.opf`. One SQLite transaction per book, so a failed import rolls back and leaves nothing behind.
 
-- **Metadata** comes from the file: EPUB is read from its OPF (title, authors, language, ISBN, series, tags, publisher, date, description and the cover image), PDF from its `Info` dictionary. Anything unreadable falls back to the file name as the title, the same way Calibre does.
+- **Metadata** comes from the file, for every format a reader has one in:
+
+  | Format | Read from |
+  |---|---|
+  | EPUB / KEPUB | the OPF: title, authors, language, ISBN and other identifiers, series and index, tags, publisher, date, description, cover |
+  | PDF | the `Info` dictionary: title, author, subject, keywords, creation date (UTF-16 hex strings included) |
+  | MOBI / AZW / AZW3 | the Palm database and MOBI header plus the `EXTH` block: title, authors, publisher, description, ISBN, subjects, publication date, language, ASIN, cover |
+  | FB2 / `.fb2.zip` | the `description` block: `title-info` (title, authors, genres, keywords, annotation, language, series, cover) and `publish-info` (publisher, year, ISBN). `windows-1251` and UTF-8 are both decoded |
+  | CBZ | `ComicInfo.xml` (title, series and number, writer, publisher, summary, year, language, genres); the first page becomes the cover |
+
+  Anything unreadable falls back to the file name as the title and `Unknown` as the author, the same way Calibre does. DRM in a MOBI/AZW3 file does not stop metadata being read — the header is never encrypted, only the text is — but the book itself is copied as it is.
 - **Duplicates**: a book with the same title and authors is recognised. A format it does not have yet is added to that record; the same format twice is reported as already present and nothing is written.
 - **Safety**: a library written by a newer Calibre (a higher schema version) is refused rather than half-understood, and an existing `metadata.db` is never overwritten.
 - **Calibre open at the same time** is fine: the write takes `BEGIN IMMEDIATE` with Calibre's 10-second busy timeout, so it waits for Calibre's lock instead of breaking it.

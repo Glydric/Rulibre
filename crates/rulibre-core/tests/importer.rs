@@ -283,6 +283,159 @@ fn a_pdf_is_imported_with_its_info_dictionary() {
 }
 
 #[test]
+fn a_mobi_is_imported_with_its_exth_metadata() {
+    let (dir, mut library) = new_library("mobi");
+    let source = dir.join("Some Download.mobi");
+    fixture::write_mobi(
+        &source,
+        fixture::Mobi {
+            title: "The Hobbit",
+            authors: &["J.R.R. Tolkien"],
+            publisher: Some("Allen & Unwin"),
+            isbn: Some("9780261102217"),
+            subjects: &["Fantasy"],
+            language: Some("en"),
+            with_cover: true,
+            ..fixture::Mobi::default()
+        },
+    );
+
+    let imported = library.import(&source).expect("import mobi");
+    assert_eq!(imported.kind, ImportKind::Added);
+    assert_eq!(imported.title, "The Hobbit");
+
+    let books = scanner::scan_library(library.path());
+    assert_eq!(books.len(), 1, "{books:?}");
+    assert_eq!(books[0].title, "The Hobbit");
+    assert_eq!(books[0].author, "J.R.R. Tolkien");
+    assert_eq!(books[0].formats, "MOBI");
+
+    // The cover record became `cover.jpg`, as for an EPUB.
+    let book_dir = library.path().join("J.R.R. Tolkien").join("The Hobbit (1)");
+    assert!(book_dir.join("cover.jpg").is_file(), "{book_dir:?}");
+    let opf = metadata::parse_opf(&book_dir).expect("metadata.opf");
+    assert_eq!(opf.publisher, "Allen & Unwin");
+    assert_eq!(opf.subjects, vec!["Fantasy"]);
+    assert_eq!(opf.language, "eng");
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_fb2_in_windows_1251_is_imported_with_its_metadata() {
+    let (dir, mut library) = new_library("fb2");
+    let source = dir.join("download.fb2");
+    let authors = [fixture::Fb2Author {
+        first: Some("Лев"),
+        last: Some("Толстой"),
+        ..fixture::Fb2Author::default()
+    }];
+    fixture::write_fb2(
+        &source,
+        fixture::Fb2 {
+            title: "Война и мир",
+            authors: &authors,
+            genres: &["classic"],
+            lang: Some("ru"),
+            sequence: Some(("Война и мир", "1")),
+            publisher: Some("АСТ"),
+            year: Some("1869"),
+            ..fixture::Fb2::default()
+        },
+        "windows-1251",
+    );
+
+    let imported = library.import(&source).expect("import fb2");
+    assert_eq!(imported.title, "Война и мир");
+
+    let books = scanner::scan_library(library.path());
+    assert_eq!(books.len(), 1, "{books:?}");
+    assert_eq!(books[0].author, "Лев Толстой");
+    assert_eq!(books[0].formats, "FB2");
+
+    let book_dir = library.path().join("Лев Толстой").join("Война и мир (1)");
+    let opf = metadata::parse_opf(&book_dir).expect("metadata.opf");
+    assert_eq!(opf.publisher, "АСТ");
+    assert_eq!(opf.language, "rus");
+    assert_eq!(opf.date, "1869-06-02");
+    assert_eq!(opf.series, "Война и мир");
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_fb2_zip_is_imported() {
+    let (dir, mut library) = new_library("fb2zip");
+    let source = dir.join("book.fb2.zip");
+    let xml = fixture::fb2_xml(
+        &fixture::Fb2 {
+            title: "Zipped Book",
+            ..fixture::Fb2::default()
+        },
+        "utf-8",
+    );
+    fs::write(
+        &source,
+        fixture::zip_deflated(&[("book.fb2", xml.as_bytes())]),
+    )
+    .unwrap();
+
+    let imported = library.import(&source).expect("import fb2.zip");
+    assert_eq!(imported.title, "Zipped Book");
+
+    // The FB2 inside the archive is what lands in the library, not the ZIP:
+    // a reader cannot open a ZIP, and this is what Calibre stores too.
+    let books = scanner::scan_library(library.path());
+    assert_eq!(books.len(), 1, "{books:?}");
+    assert_eq!(books[0].formats, "FB2");
+    let book_dir = library.path().join("Unknown").join("Zipped Book (1)");
+    assert!(
+        book_dir.join("Zipped Book - Unknown.fb2").is_file(),
+        "{:?}",
+        fs::read_dir(&book_dir).map(|d| d.flatten().map(|e| e.file_name()).collect::<Vec<_>>())
+    );
+    // The unpacked copy is a temporary file and does not outlive the import.
+    let leftovers: Vec<String> = fs::read_dir(std::env::temp_dir())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|name| name.starts_with(&format!("rulibre-{}", std::process::id())))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_cbz_is_imported_with_its_comic_info() {
+    let (dir, mut library) = new_library("cbz");
+    let source = dir.join("comic.cbz");
+    let info = fixture::comic_info_xml("The Long Halloween", "Batman", "13", "Jeph Loeb");
+    fixture::write_cbz(&source, Some(&info), 3);
+
+    let imported = library.import(&source).expect("import cbz");
+    assert_eq!(imported.title, "The Long Halloween");
+
+    let books = scanner::scan_library(library.path());
+    assert_eq!(books.len(), 1, "{books:?}");
+    assert_eq!(books[0].author, "Jeph Loeb");
+    assert_eq!(books[0].formats, "CBZ");
+
+    // The first page is the cover, so the library view has an image to show.
+    let book_dir = library
+        .path()
+        .join("Jeph Loeb")
+        .join("The Long Halloween (1)");
+    assert!(book_dir.join("cover.jpg").is_file(), "{book_dir:?}");
+    let opf = metadata::parse_opf(&book_dir).expect("metadata.opf");
+    assert_eq!(opf.series, "Batman");
+    assert_eq!(opf.series_index, "13");
+    assert_eq!(opf.subjects, vec!["Crime", "Superhero"]);
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn unicode_and_spaces_survive_the_round_trip() {
     let (dir, mut library) = new_library("unicode");
     let source = dir.join("Война и мир — Лев Толстой.epub");

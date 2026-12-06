@@ -26,7 +26,7 @@ On first run you'll be asked for your library path — an existing Calibre libra
 - A details panel with the cover, metadata, tags and description (`Space` toggles it)
 - Convert (`C`) with [kepubify](https://pgaskin.net/kepubify/) or Calibre's `ebook-convert`
 - Send to a connected Kobo or Kindle (`T`), or drag a book onto the device card
-- Import books into the library: drop EPUB/PDF/MOBI files anywhere on the library view. Rulibre writes the library itself — the `{author}/{title (id)}/` folder, `metadata.db`, `cover.jpg` and `metadata.opf` — so **Calibre is not needed**
+- Import books into the library: drop EPUB, PDF, MOBI/AZW3, FB2 or CBZ files anywhere on the library view. Rulibre writes the library itself — the `{author}/{title (id)}/` folder, `metadata.db`, `cover.jpg` and `metadata.opf` — so **Calibre is not needed**. Metadata (title, authors, series, tags, publisher, date, language, cover) is read from the file for each of those formats
 - Create a new, empty library from the setup screen ("Create library"), so Rulibre can be used with no Calibre installation at all
 - Arrow-key navigation, `Esc` to clear filters or close panels
 - Light and dark themes that follow the system
