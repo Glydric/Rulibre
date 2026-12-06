@@ -407,6 +407,35 @@ fn a_directory_that_is_not_a_library_is_refused() {
 }
 
 #[test]
+fn an_older_library_without_last_modified_still_takes_books() {
+    // Calibre added `books.last_modified` in schema version 18. A library from
+    // before that has everything else we write, so it is imported into rather
+    // than refused, and Calibre adds the column itself next time it opens it.
+    let (dir, library) = new_library("older");
+    let db = library.path().join("metadata.db");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch("ALTER TABLE books DROP COLUMN last_modified")
+        .unwrap();
+    conn.pragma_update(None, "user_version", 17i64).unwrap();
+    drop(conn);
+    drop(library);
+
+    let mut library = Library::open(&dir.join("library")).expect("open an older library");
+    let source = dir.join("The Hobbit.epub");
+    hobbit_epub(&source);
+    let imported = library
+        .import(&source)
+        .expect("import into an older library");
+    assert_eq!(imported.kind, ImportKind::Added);
+
+    let books = scanner::scan_library(library.path());
+    assert_eq!(books.len(), 1);
+    assert_eq!(books[0].title, "The Hobbit");
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_library_from_a_newer_calibre_is_refused() {
     let (dir, library) = new_library("newer");
     let db = library.path().join("metadata.db");

@@ -173,6 +173,13 @@ impl ImportSummary {
 pub struct Library {
     path: PathBuf,
     conn: Connection,
+    /// Whether `books` has the `last_modified` column.
+    ///
+    /// Calibre added it in schema version 18; an older library still has
+    /// everything else we write, so it is used rather than refused, and the one
+    /// column it lacks is simply not written. Calibre adds the column itself the
+    /// next time it opens such a library.
+    has_last_modified: bool,
 }
 
 impl std::fmt::Debug for Library {
@@ -232,9 +239,11 @@ impl Library {
             ));
         }
 
+        let has_last_modified = has_column(&conn, "books", "last_modified")?;
         Ok(Self {
             path: path.to_path_buf(),
             conn,
+            has_last_modified,
         })
     }
 
@@ -278,6 +287,7 @@ impl Library {
         Ok(Self {
             path: path.to_path_buf(),
             conn,
+            has_last_modified: true,
         })
     }
 
@@ -485,23 +495,30 @@ impl Library {
         let timestamp = now(&self.conn);
         let db_err = |e: rusqlite::Error| format!("Cannot write the book record: {e}");
 
+        let mut columns = String::from(
+            "id, title, sort, timestamp, pubdate, series_index, author_sort, path, uuid, has_cover",
+        );
+        let mut placeholders = String::from("?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '', ?9");
+        let mut values: Vec<rusqlite::types::Value> = vec![
+            id.into(),
+            metadata.title.clone().into(),
+            title_sort.to_string().into(),
+            timestamp.clone().into(),
+            pubdate.into(),
+            series_index.into(),
+            author_sort.to_string().into(),
+            dir.to_string().into(),
+            i64::from(has_cover).into(),
+        ];
+        if self.has_last_modified {
+            columns.push_str(", last_modified");
+            placeholders.push_str(", ?10");
+            values.push(timestamp.into());
+        }
         self.conn
             .execute(
-                "INSERT INTO books (id, title, sort, timestamp, pubdate, series_index, \
-                 author_sort, path, uuid, has_cover, last_modified) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '', ?9, ?10)",
-                params![
-                    id,
-                    metadata.title,
-                    title_sort,
-                    timestamp,
-                    pubdate,
-                    series_index,
-                    author_sort,
-                    dir,
-                    i64::from(has_cover),
-                    timestamp,
-                ],
+                &format!("INSERT INTO books ({columns}) VALUES ({placeholders})"),
+                rusqlite::params_from_iter(values),
             )
             .map_err(db_err)?;
 
@@ -795,10 +812,12 @@ impl Library {
             let _ = fs::remove_file(&dest);
             return Err(format!("Cannot record the new format: {err}"));
         }
-        let _ = self.conn.execute(
-            "UPDATE books SET last_modified = ?1 WHERE id = ?2",
-            params![now(&self.conn), existing.id],
-        );
+        if self.has_last_modified {
+            let _ = self.conn.execute(
+                "UPDATE books SET last_modified = ?1 WHERE id = ?2",
+                params![now(&self.conn), existing.id],
+            );
+        }
 
         Ok(ImportedBook {
             name: name.to_string(),
@@ -823,6 +842,22 @@ impl Library {
         };
         remove_book_dir(&self.path.join(dir));
     }
+}
+
+/// True when `table` has a column called `column`.
+fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, String> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(|e| format!("Cannot read the {table} schema: {e}"))?;
+    let names = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| format!("Cannot read the {table} schema: {e}"))?;
+    for name in names {
+        if name.map_err(|e| format!("Cannot read the {table} schema: {e}"))? == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Removes a book directory, and its author directory when that is left empty.
