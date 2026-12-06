@@ -28,7 +28,7 @@ pub fn Library() -> impl IntoView {
     };
 
     view! {
-        <section class="library" aria-label="Books">
+        <section class="library" class:is-drop-target=move || library.drop_hover.get() aria-label="Books">
             <FilterBar />
             <div class="library__scroll">{body}</div>
         </section>
@@ -97,7 +97,7 @@ fn empty_state(state: AppState) -> impl IntoView {
     } else {
         (
             "This library is empty",
-            "Add books with Calibre, then reopen Rulibre.",
+            "Drop EPUB or PDF files here to import them with Calibre.",
         )
     };
     view! {

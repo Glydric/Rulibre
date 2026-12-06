@@ -108,6 +108,7 @@ pub fn handle_key(app: &mut App, code: KeyCode) -> bool {
                     if len > 0 {
                         app.table_state.select(Some(0));
                     }
+                    app.library_path = Some(path);
                     app.mode = Mode::Normal;
                 }
             }

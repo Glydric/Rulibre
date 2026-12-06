@@ -60,6 +60,13 @@ struct TargetFormatsArgs {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct ImportArgs {
+    library_path: String,
+    paths: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ConvertArgs {
     book_path: String,
     target: String,
@@ -115,6 +122,21 @@ pub async fn convert_book(book_path: String, target: String) -> Result<ConvertOk
 
 pub async fn send_to_device(book_path: String, author: String) -> Result<String, String> {
     call("send_to_device", SendArgs { book_path, author }).await
+}
+
+/// Drops book files onto the library: Calibre imports them via `calibredb add`.
+pub async fn import_books(
+    library_path: String,
+    paths: Vec<String>,
+) -> Result<crate::types::ImportOutcome, String> {
+    call(
+        "import_books",
+        ImportArgs {
+            library_path,
+            paths,
+        },
+    )
+    .await
 }
 
 pub async fn current_device() -> Result<Option<Device>, String> {

@@ -26,6 +26,7 @@ On first run you'll be asked for your Calibre library path; it's saved to your s
 - A details panel with the cover, metadata, tags and description (`Space` toggles it)
 - Convert (`C`) with [kepubify](https://pgaskin.net/kepubify/) or Calibre's `ebook-convert`
 - Send to a connected Kobo or Kindle (`T`), or drag a book onto the device card
+- Import books into the library: drop EPUB/PDF/MOBI files anywhere on the library view. Calibre's `calibredb add` does the import, so `metadata.db` stays consistent; needs Calibre installed
 - Arrow-key navigation, `Esc` to clear filters or close panels
 - Light and dark themes that follow the system
 

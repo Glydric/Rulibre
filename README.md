@@ -41,6 +41,7 @@ cargo uninstall rulibre rulibre-gui
 - Detail panel showing metadata parsed from `metadata.opf` (title, author, publisher, date, language, series, tags, description, identifiers)
 - Convert books between formats (`c` key) using [kepubify](https://pgaskin.net/kepubify/) or Calibre's `ebook-convert`
 - Send books to a connected e-reader (`t` key) — auto-detects Kobo and Kindle mounts
+- Import books into the library (`i` key) via `calibredb add` — Calibre stays the only writer of `metadata.db`
 - Mouse support: click to select books, scroll both panels
 - Keyboard focus switching between table and detail panels
 
@@ -52,6 +53,7 @@ cargo uninstall rulibre rulibre-gui
 - An always-visible search field (`/` or `⌘F`), plus format and author filters in the sidebar
 - A details panel with the cover, metadata, tags and description (`Space` toggles it)
 - Convert (`C`) and send to e-reader (`T`); you can also drag a book onto the device card
+- Import books by dropping EPUB/PDF/MOBI files on the library view (`calibredb add` under the hood)
 - Arrow-key navigation, `Esc` to clear filters or close panels
 - Light and dark themes that follow the system
 

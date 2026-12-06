@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use rulibre_core::{
     config, converter,
     device::{Device, DeviceState},
+    importer,
     metadata::{self, Metadata},
     scanner::{self, Book},
 };
@@ -100,6 +101,38 @@ pub fn send_to_device(
 #[tauri::command]
 pub fn current_device(state: tauri::State<'_, DeviceWatchState>) -> Option<Device> {
     state.0.lock().unwrap().clone()
+}
+
+/// Result of a drop of book files onto the library view.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportOutcome {
+    pub message: String,
+    pub ok: bool,
+}
+
+#[tauri::command(async)]
+pub fn import_books(library_path: String, paths: Vec<String>) -> ImportOutcome {
+    let library = PathBuf::from(&library_path);
+    if !config::is_calibre_library(&library) {
+        return ImportOutcome {
+            message: "Not a valid Calibre library (missing metadata.db)".to_string(),
+            ok: false,
+        };
+    }
+    if !importer::available() {
+        return ImportOutcome {
+            message: "calibredb not found — install Calibre to import books".to_string(),
+            ok: false,
+        };
+    }
+
+    let files: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    let summary = importer::import_all(&library, &files);
+    ImportOutcome {
+        message: summary.message(),
+        ok: summary.is_clean(),
+    }
 }
 
 /// Prints a frontend console error or warning to the terminal running the app,

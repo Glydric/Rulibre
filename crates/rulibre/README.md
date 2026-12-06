@@ -20,6 +20,7 @@ On first run you'll be asked for your Calibre library path; it's saved to your s
 - Detail panel with metadata from `metadata.opf` (title, author, publisher, date, language, series, tags, description, identifiers)
 - Convert books between formats (`c`) using [kepubify](https://pgaskin.net/kepubify/) or Calibre's `ebook-convert`
 - Send books to a connected e-reader (`t`) — auto-detects Kobo and Kindle mounts
+- Import books into the library (`i`) through `calibredb add`, so Calibre stays the only writer of `metadata.db`; needs Calibre installed
 - Mouse support: click to select books, scroll both panels
 
 Prefer a desktop window with a cover grid? See [`rulibre-gui`](https://crates.io/crates/rulibre-gui).

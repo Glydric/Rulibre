@@ -62,6 +62,45 @@ pub fn submit_setup(state: AppState, input: String) {
     });
 }
 
+/// Imports book files dropped onto the library view.
+///
+/// Only files Calibre can ingest are sent; anything else (a dropped folder,
+/// a cover image) is reported and skipped, so a stray file never fails the
+/// whole drop.
+pub fn import_dropped(state: AppState, paths: Vec<String>) {
+    let Some(library_path) = state.library.path.get_untracked() else {
+        state.ui.notify(Err("Open a library first.".to_string()));
+        return;
+    };
+    if paths.is_empty() {
+        return;
+    }
+    spawn_local(async move {
+        match ipc::import_books(library_path.clone(), paths).await {
+            Ok(outcome) => {
+                state.ui.notify(if outcome.ok {
+                    Ok(outcome.message)
+                } else {
+                    Err(outcome.message)
+                });
+                if outcome.ok {
+                    refresh_library(state, library_path).await;
+                }
+            }
+            Err(err) => state.ui.notify(Err(err)),
+        }
+    });
+}
+
+/// Rescans the open library. The selection is tracked by book path, so it
+/// survives the refresh without extra work.
+async fn refresh_library(state: AppState, path: String) {
+    match ipc::scan_library(path).await {
+        Ok(books) => state.library.books.set(books),
+        Err(err) => state.ui.notify(Err(err)),
+    }
+}
+
 /// Opens the settings sheet with the library field prefilled with the current path.
 pub fn open_settings(state: AppState) {
     let current = state.library.path.get_untracked().unwrap_or_default();
