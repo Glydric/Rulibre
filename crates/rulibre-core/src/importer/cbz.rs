@@ -22,8 +22,8 @@ use super::{bookfile::BookMetadata, text};
 /// Page images we are willing to use as a cover, in the order they are tried.
 const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "gif", "webp"];
 
-/// Reads a CBZ. `None` when the archive holds no `ComicInfo.xml`, which leaves
-/// the file name in charge.
+/// Reads a CBZ. Without `ComicInfo.xml` the title comes from the file name,
+/// but the first page is still the cover.
 pub fn read(path: &Path) -> Option<BookMetadata> {
     let zip = super::bookfile::Zip::open(path).ok()?;
     let info_name = zip
@@ -41,24 +41,27 @@ pub fn read(path: &Path) -> Option<BookMetadata> {
         .and_then(|bytes| parse(&String::from_utf8_lossy(&bytes)))
         .unwrap_or_default();
 
-    meta.cover = zip
+    // Pages in reading order; the first one that really is an image is the
+    // cover, so a macOS resource fork or a broken page never leaves it empty.
+    let mut pages: Vec<&str> = zip
         .names()
+        .filter(|name| super::bookfile::is_real_entry(name))
         .filter(|name| {
             let lower = name.to_ascii_lowercase();
             IMAGE_EXTENSIONS
                 .iter()
                 .any(|ext| lower.ends_with(&format!(".{ext}")))
         })
-        .min_by_key(|name| page_number(name))
-        .map(str::to_string)
-        .and_then(|name| zip.read(&name))
-        .filter(|bytes| super::bookfile::is_image(bytes));
+        .collect();
+    pages.sort_by_key(|name| page_number(name));
+    meta.cover = pages
+        .into_iter()
+        .filter_map(|name| zip.read(name))
+        .find(|bytes| super::bookfile::is_image(bytes));
 
-    // Nothing in `ComicInfo.xml` means nothing to add: the file name is the
-    // title, as for any other format we cannot read.
-    if meta.title.is_empty() && meta.authors.is_empty() && meta.series.is_none() {
-        return None;
-    }
+    // Whatever was found is kept, even without a title (no `ComicInfo.xml` is
+    // the usual case): the caller takes the title from the file name and
+    // calls the author Unknown, as for any format we cannot read.
     Some(meta)
 }
 

@@ -35,7 +35,7 @@ pub fn read(path: &Path) -> Option<BookMetadata> {
     let raw = std::fs::read(path).ok()?;
     // `.fb2.zip` (and the rare `.fbz`) is an archive, not a document.
     let raw = if raw.starts_with(b"PK\x03\x04") {
-        unzip_fb2(path, &raw)?
+        unzip_fb2(&raw)?
     } else {
         raw
     };
@@ -43,20 +43,14 @@ pub fn read(path: &Path) -> Option<BookMetadata> {
     parse(&xml)
 }
 
-/// The first `.fb2` member of a ZIP, which is the book inside `.fb2.zip`.
-fn unzip_fb2(path: &Path, data: &[u8]) -> Option<Vec<u8>> {
+/// The book inside an `.fb2.zip`: the member [`Zip::fb2_member`] picks, which
+/// is the one the import unpacks into the library.
+///
+/// [`Zip::fb2_member`]: super::bookfile::Zip::fb2_member
+fn unzip_fb2(data: &[u8]) -> Option<Vec<u8>> {
     let zip = super::bookfile::Zip::from_bytes(data.to_vec()).ok()?;
-    let name = zip
-        .names()
-        .find(|name| name.to_ascii_lowercase().ends_with(".fb2"))
-        .map(str::to_string)
-        .or_else(|| zip.names().next().map(str::to_string))
-        .or_else(|| {
-            // A `.fb2.zip` whose member has no extension still names the file.
-            path.file_stem()
-                .map(|stem| stem.to_string_lossy().to_string())
-        })?;
-    zip.read(&name)
+    let name = zip.fb2_member()?;
+    zip.read_book(&name)
 }
 
 /// Parses a decoded FB2 document.

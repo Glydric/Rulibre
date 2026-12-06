@@ -14,6 +14,10 @@ pub enum Encoding {
     Cp1251,
     /// `windows-1252`, which MOBI calls code page 1252.
     Cp1252,
+    /// KOI8-R, the older Russian encoding some FB2 files still declare.
+    Koi8R,
+    Utf16Le,
+    Utf16Be,
 }
 
 impl Encoding {
@@ -23,6 +27,9 @@ impl Encoding {
             Encoding::Utf8 => String::from_utf8_lossy(bytes).to_string(),
             Encoding::Cp1251 => decode_table(bytes, cp1251_char),
             Encoding::Cp1252 => decode_table(bytes, cp1252_char),
+            Encoding::Koi8R => decode_table(bytes, koi8r_char),
+            Encoding::Utf16Le => decode_utf16(bytes, u16::from_le_bytes),
+            Encoding::Utf16Be => decode_utf16(bytes, u16::from_be_bytes),
         }
     }
 }
@@ -38,6 +45,43 @@ fn decode_table(bytes: &[u8], map: fn(u8) -> Option<char>) -> String {
         }
     }
     out
+}
+
+/// UTF-16 in the given byte order, without its byte-order mark.
+fn decode_utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> String {
+    let bytes = match bytes {
+        [0xFF, 0xFE, rest @ ..] | [0xFE, 0xFF, rest @ ..] => rest,
+        _ => bytes,
+    };
+    char::decode_utf16(bytes.as_chunks::<2>().0.iter().map(|&pair| unit(pair)))
+        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect()
+}
+
+/// KOI8-R and KOI8-U: ASCII below 0x80, the Cyrillic alphabet in 0xC0..=0xFF
+/// in its own (phonetic, not alphabetical) order, and box drawing in between.
+/// KOI8-U puts the Ukrainian letters on eight of those box-drawing slots; a
+/// title never draws boxes, so one table reads both.
+fn koi8r_char(byte: u8) -> Option<char> {
+    const LOWER: &str = "юабцдефгхийклмнопярстужвьызшэщчъ";
+    const UPPER: &str = "ЮАБЦДЕФГХИЙКЛМНОПЯРСТУЖВЬЫЗШЭЩЧЪ";
+    match byte {
+        0x00..=0x7F => Some(char::from(byte)),
+        0xA3 => Some('ё'),
+        0xB3 => Some('Ё'),
+        0x9A => Some('\u{00A0}'),
+        0xA4 => Some('є'),
+        0xA6 => Some('і'),
+        0xA7 => Some('ї'),
+        0xAD => Some('ґ'),
+        0xB4 => Some('Є'),
+        0xB6 => Some('І'),
+        0xB7 => Some('Ї'),
+        0xBD => Some('Ґ'),
+        0xC0..=0xDF => LOWER.chars().nth(usize::from(byte - 0xC0)),
+        0xE0..=0xFF => UPPER.chars().nth(usize::from(byte - 0xE0)),
+        _ => Some(char::REPLACEMENT_CHARACTER),
+    }
 }
 
 /// `windows-1252`: ASCII, the Latin-1 letters, and punctuation in `0x80..=0x9F`.
@@ -156,6 +200,16 @@ fn cp1251_char(byte: u8) -> Option<char> {
 /// are tried as UTF-8 and fall back to `windows-1251`, which is what an
 /// undeclared FB2 in the wild almost always is.
 pub fn xml_encoding(bytes: &[u8]) -> Encoding {
+    // UTF-16 first: its declaration is not ASCII, so it is told by the
+    // byte-order mark, or without one by `<` followed by ASCII, each with its
+    // NUL half (`<?xml` or straight to `<FictionBook`).
+    match bytes {
+        [0xFF, 0xFE, ..] => return Encoding::Utf16Le,
+        [0xFE, 0xFF, ..] => return Encoding::Utf16Be,
+        [b'<', 0, c, 0, ..] if c.is_ascii() && *c != 0 => return Encoding::Utf16Le,
+        [0, b'<', 0, c, ..] if c.is_ascii() && *c != 0 => return Encoding::Utf16Be,
+        _ => {}
+    }
     let head = &bytes[..bytes.len().min(256)];
     let head = String::from_utf8_lossy(head).to_ascii_lowercase();
     if let Some(declared) = declared_encoding(&head) {
@@ -163,6 +217,7 @@ pub fn xml_encoding(bytes: &[u8]) -> Encoding {
             "utf-8" | "utf8" | "us-ascii" | "ascii" => Encoding::Utf8,
             "windows-1251" | "cp1251" | "win-1251" => Encoding::Cp1251,
             "windows-1252" | "cp1252" => Encoding::Cp1252,
+            "koi8-r" | "koi8r" | "koi8-u" => Encoding::Koi8R,
             // An encoding we have no table for: guess from the bytes instead.
             _ => guess(bytes),
         };
@@ -239,7 +294,46 @@ mod tests {
         assert_eq!(xml_encoding("<FictionBook/>".as_bytes()), Encoding::Utf8);
         assert_eq!(xml_encoding(&[0xC2, 0xEE, 0xE9]), Encoding::Cp1251);
         // An encoding we have no table for falls back to the bytes.
-        let odd = br#"<?xml version="1.0" encoding="koi8-r"?><x/>"#;
+        let odd = br#"<?xml version="1.0" encoding="iso-8859-5"?><x/>"#;
         assert_eq!(xml_encoding(odd), Encoding::Utf8);
+    }
+
+    #[test]
+    fn koi8r_decodes_russian_text() {
+        let koi = br#"<?xml version="1.0" encoding="KOI8-R"?>"#;
+        assert_eq!(xml_encoding(koi), Encoding::Koi8R);
+        // "Война и мир", "Ёё" in KOI8-R.
+        let bytes = [
+            0xF7, 0xCF, 0xCA, 0xCE, 0xC1, 0x20, 0xC9, 0x20, 0xCD, 0xC9, 0xD2,
+        ];
+        assert_eq!(Encoding::Koi8R.decode(&bytes), "Война и мир");
+        assert_eq!(Encoding::Koi8R.decode(&[0xB3, 0xA3]), "Ёё");
+        // KOI8-U's Ukrainian letters: "Вірші", "Їжак", "ґ", "Є".
+        assert_eq!(
+            Encoding::Koi8R.decode(&[0xF7, 0xA6, 0xD2, 0xDB, 0xA6]),
+            "Вірші"
+        );
+        assert_eq!(Encoding::Koi8R.decode(&[0xB7, 0xD6, 0xC1, 0xCB]), "Їжак");
+        assert_eq!(Encoding::Koi8R.decode(&[0xAD, 0xB4]), "ґЄ");
+    }
+
+    #[test]
+    fn utf16_is_told_by_its_layout_and_decoded() {
+        let text = "<?xml version=\"1.0\" encoding=\"UTF-16\"?><x>Война</x>";
+        let le: Vec<u8> = [0xFF, 0xFE]
+            .into_iter()
+            .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        let be: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        assert_eq!(xml_encoding(&le), Encoding::Utf16Le);
+        assert_eq!(xml_encoding(&be), Encoding::Utf16Be);
+        assert_eq!(Encoding::Utf16Le.decode(&le), text);
+        assert_eq!(Encoding::Utf16Be.decode(&be), text);
+        // No BOM and no declaration: straight to the root element.
+        let bare: Vec<u8> = "<FictionBook/>"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert_eq!(xml_encoding(&bare), Encoding::Utf16Le);
     }
 }

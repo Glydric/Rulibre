@@ -540,7 +540,7 @@ code {
 }
 
 /* A drop of book files: the whole view answers, because the drop is not
-   aimed at one card — Calibre decides where the book lands. */
+   aimed at one card — the import decides where the book lands. */
 .library.is-drop-target .library__scroll {
     outline: 2px dashed var(--accent);
     outline-offset: -10px;

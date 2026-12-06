@@ -131,7 +131,7 @@ fn install_device_listener(state: AppState) {
 
 /// Dropped paths arrive as native Tauri events, not DOM drops. The setup
 /// screen and the settings sheet take a library folder; the library view takes
-/// book files and imports them through Calibre.
+/// book files and imports them into the library, without Calibre.
 fn install_folder_drop(state: AppState) {
     let accepts_folder =
         move || matches!(state.ui.mode.get_untracked(), Mode::Setup | Mode::Settings);

@@ -350,7 +350,9 @@ pub fn strip_html(input: &str) -> String {
 pub fn iso_date(value: &str) -> Option<String> {
     let value = value.trim();
     // Shortest accepted shape is "1937-9-1"; the day/month parse does the rest.
-    if value.len() < 8 {
+    // `len()` counts bytes: "XX век" is long enough, but byte 4 falls inside
+    // "в", and `split_at` would panic there.
+    if value.len() < 8 || !value.is_char_boundary(4) {
         return None;
     }
     let (year, rest) = value.split_at(4);
@@ -688,6 +690,10 @@ mod tests {
         assert_eq!(iso_date("1937/9/21"), Some("1937-09-21".into()));
         assert_eq!(iso_date("1937-9-1"), Some("1937-09-01".into()));
         assert_eq!(iso_date("1937"), None);
+        // Not a date, and byte 4 is inside a multi-byte character: no panic.
+        assert_eq!(iso_date("XX век"), None);
+        assert_eq!(iso_date("Май 1937 года"), None);
+        assert_eq!(iso_date("1937-сен-21"), None);
         assert_eq!(pdf_date("D:20240131120000Z"), Some("2024-01-31".into()));
         assert_eq!(pdf_date("nonsense"), None);
     }

@@ -382,6 +382,9 @@ fn a_fb2_zip_is_imported() {
 
     let imported = library.import(&source).expect("import fb2.zip");
     assert_eq!(imported.title, "Zipped Book");
+    // The name reported to the user is the file they dropped, not the
+    // temporary file the FB2 was unpacked to.
+    assert_eq!(imported.name, "book");
 
     // The FB2 inside the archive is what lands in the library, not the ZIP:
     // a reader cannot open a ZIP, and this is what Calibre stores too.
@@ -840,4 +843,290 @@ fn summary_text_covers_every_outcome() {
         importer::ImportSummary::default().message(),
         "No books to import"
     );
+}
+
+#[test]
+fn an_fb2_zip_that_cannot_be_unpacked_is_refused() {
+    let (dir, mut library) = new_library("fb2zip-broken");
+    let source = dir.join("Book.fb2.zip");
+    // A member without `.fb2`, and not a FictionBook either.
+    fs::write(
+        &source,
+        fixture::zip_deflated(&[("book", b"PK? no, plain text")]),
+    )
+    .unwrap();
+
+    assert!(library.import(&source).is_err());
+    // Nothing is stored: a ZIP under an `.fb2` name opens on no reader.
+    assert!(scanner::scan_library(library.path()).is_empty());
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_date_that_starts_with_cyrillic_text_does_not_stop_the_import() {
+    let (dir, mut library) = new_library("fb2-date");
+    let source = dir.join("Слово.fb2");
+    let xml = fixture::fb2_xml(
+        &fixture::Fb2 {
+            title: "Слово о полку Игореве",
+            ..fixture::Fb2::default()
+        },
+        "utf-8",
+    )
+    .replacen("</book-title>", "</book-title><date>XX век</date>", 1);
+    fs::write(&source, xml).unwrap();
+
+    let imported = library.import(&source).expect("import");
+    assert_eq!(imported.title, "Слово о полку Игореве");
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_cbz_without_comic_info_still_gets_its_first_page_as_cover() {
+    let (dir, mut library) = new_library("cbz-bare");
+    let source = dir.join("Some Comic.cbz");
+    fixture::write_cbz(&source, None, 3);
+
+    let imported = library.import(&source).expect("import cbz");
+    assert_eq!(imported.title, "Some Comic");
+
+    let book_dir = library.path().join("Unknown").join("Some Comic (1)");
+    assert!(book_dir.join("cover.jpg").is_file(), "{book_dir:?}");
+    let conn = rusqlite::Connection::open(library.path().join("metadata.db")).unwrap();
+    let has_cover: bool = conn
+        .query_row("SELECT has_cover FROM books WHERE id = 1", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(has_cover);
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn two_books_never_share_a_uuid() {
+    let (dir, mut library) = new_library("uuid");
+    // Both files declare the same UUID, as two edits of one exported EPUB do.
+    let first = dir.join("The Hobbit.epub");
+    hobbit_epub(&first);
+    let second = dir.join("The Hobbit, revised.epub");
+    write_epub(
+        &second,
+        Epub {
+            title: "The Hobbit, revised",
+            authors: &["J.R.R. Tolkien"],
+            ..Epub::default()
+        },
+    );
+
+    let a = library.import(&first).expect("first");
+    let b = library.import(&second).expect("second");
+    assert_eq!(b.kind, ImportKind::Added);
+
+    let conn = rusqlite::Connection::open(library.path().join("metadata.db")).unwrap();
+    let uuid = |id: i64| -> String {
+        conn.query_row("SELECT uuid FROM books WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    };
+    // The first book keeps the UUID it declares; the second gets its own.
+    assert_eq!(uuid(a.id), "11111111-2222-3333-4444-555555555555");
+    assert_ne!(uuid(b.id), uuid(a.id));
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_id_of_a_deleted_book_is_never_handed_out_again() {
+    let (dir, mut library) = new_library("ids");
+    for title in ["One", "Two"] {
+        let source = dir.join(format!("{title}.pdf"));
+        write_pdf(&source, title, "Author");
+        library.import(&source).expect("import");
+    }
+    // Delete the newest book the way Calibre does: the row goes, the
+    // AUTOINCREMENT sequence remembers id 2.
+    {
+        let conn = rusqlite::Connection::open(library.path().join("metadata.db")).unwrap();
+        conn.execute("DELETE FROM books WHERE id = 2", []).unwrap();
+    }
+
+    let source = dir.join("Three.pdf");
+    write_pdf(&source, "Three", "Author");
+    let imported = library.import(&source).expect("import");
+    assert_eq!(imported.id, 3);
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_cbz_whose_comic_info_has_no_title_keeps_its_other_fields() {
+    let (dir, mut library) = new_library("cbz-partial");
+    let source = dir.join("Untitled Comic.cbz");
+    let info = "<?xml version=\"1.0\"?><ComicInfo>\
+                <Summary>Only a summary.</Summary><LanguageISO>ru</LanguageISO>\
+                </ComicInfo>";
+    fixture::write_cbz(&source, Some(info), 2);
+
+    let imported = library.import(&source).expect("import cbz");
+    assert_eq!(imported.title, "Untitled Comic");
+
+    let book_dir = library.path().join("Unknown").join("Untitled Comic (1)");
+    assert!(book_dir.join("cover.jpg").is_file(), "{book_dir:?}");
+    let opf = metadata::parse_opf(&book_dir).expect("metadata.opf");
+    assert_eq!(opf.description, "Only a summary.");
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_koi8r_fb2_is_imported_with_a_readable_title() {
+    let (dir, mut library) = new_library("fb2-koi8");
+    let source = dir.join("book.fb2");
+    // "Война и мир" in KOI8-R, in a document that declares it.
+    let title: &[u8] = &[
+        0xF7, 0xCF, 0xCA, 0xCE, 0xC1, 0x20, 0xC9, 0x20, 0xCD, 0xC9, 0xD2,
+    ];
+    let mut xml = b"<?xml version=\"1.0\" encoding=\"koi8-r\"?>\
+<FictionBook xmlns=\"http://www.gribuser.ru/xml/fictionbook/2.0\"><description><title-info>\
+<book-title>"
+        .to_vec();
+    xml.extend_from_slice(title);
+    xml.extend_from_slice(
+        b"</book-title></title-info></description><body><section><p>x</p></section></body></FictionBook>",
+    );
+    fs::write(&source, xml).unwrap();
+
+    let imported = library.import(&source).expect("import");
+    assert_eq!(imported.title, "Война и мир");
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_new_format_never_overwrites_a_file_the_library_does_not_know() {
+    let (dir, mut library) = new_library("orphan");
+    let epub = dir.join("The Hobbit.epub");
+    hobbit_epub(&epub);
+    library.import(&epub).expect("import epub");
+
+    // A file already sits where the PDF would go, with no `data` row.
+    let book_dir = library.path().join("J.R.R. Tolkien").join("The Hobbit (1)");
+    let orphan = book_dir.join("The Hobbit - J.R.R. Tolkien.pdf");
+    fs::write(&orphan, b"the user's own copy").unwrap();
+
+    let pdf = dir.join("The Hobbit.pdf");
+    write_pdf(&pdf, "The Hobbit", "J.R.R. Tolkien");
+    assert!(library.import(&pdf).is_err());
+    assert_eq!(fs::read(&orphan).unwrap(), b"the user's own copy");
+    // The library still knows the book only as an EPUB.
+    let conn = rusqlite::Connection::open(library.path().join("metadata.db")).unwrap();
+    let formats: i64 = conn
+        .query_row("SELECT COUNT(*) FROM data WHERE book = 1", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(formats, 1);
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_cbz_zipped_on_macos_still_gets_its_cover() {
+    let (dir, mut library) = new_library("cbz-macos");
+    let source = dir.join("Finder Comic.cbz");
+    // The resource fork sorts before the page it belongs to.
+    fs::write(
+        &source,
+        fixture::zip_stored(&[
+            ("__MACOSX/._page_001.jpg", b"\x00\x05\x16\x07 not an image"),
+            ("page_001.jpg", fixture::JPEG),
+            ("page_002.jpg", fixture::JPEG),
+        ]),
+    )
+    .unwrap();
+
+    library.import(&source).expect("import cbz");
+    let book_dir = library.path().join("Unknown").join("Finder Comic (1)");
+    assert_eq!(fs::read(book_dir.join("cover.jpg")).unwrap(), fixture::JPEG);
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+fn zipped_book_xml(title: &str) -> String {
+    fixture::fb2_xml(
+        &fixture::Fb2 {
+            title,
+            ..fixture::Fb2::default()
+        },
+        "utf-8",
+    )
+}
+
+#[test]
+fn an_fb2_zip_whose_book_has_no_extension_is_found_after_a_cover() {
+    let (dir, mut library) = new_library("fb2zip-noext");
+    let source = dir.join("Book.fb2.zip");
+    let xml = zipped_book_xml("Hidden Book");
+    fs::write(
+        &source,
+        fixture::zip_deflated(&[("cover.jpg", fixture::JPEG), ("Book", xml.as_bytes())]),
+    )
+    .unwrap();
+
+    let imported = library.import(&source).expect("import");
+    assert_eq!(imported.title, "Hidden Book");
+    let stored = library
+        .path()
+        .join("Unknown")
+        .join("Hidden Book (1)")
+        .join("Hidden Book - Unknown.fb2");
+    assert_eq!(fs::read_to_string(stored).unwrap(), xml);
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_fb2_that_is_really_a_zip_is_stored_unpacked() {
+    let (dir, mut library) = new_library("fb2-is-zip");
+    let source = dir.join("Mislabelled.fb2");
+    let xml = zipped_book_xml("Mislabelled Book");
+    fs::write(
+        &source,
+        fixture::zip_deflated(&[("Mislabelled.fb2", xml.as_bytes())]),
+    )
+    .unwrap();
+
+    let imported = library.import(&source).expect("import");
+    assert_eq!(imported.name, "Mislabelled");
+    let stored = library
+        .path()
+        .join("Unknown")
+        .join("Mislabelled Book (1)")
+        .join("Mislabelled Book - Unknown.fb2");
+    assert_eq!(fs::read_to_string(stored).unwrap(), xml);
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_leftover_folder_with_the_new_books_name_is_left_alone() {
+    let (dir, mut library) = new_library("leftover");
+    // A folder from a restore: the next book would get id 1 and this name.
+    let leftover = library.path().join("Author").join("One (1)");
+    fs::create_dir_all(&leftover).unwrap();
+    fs::write(leftover.join("One - Author.pdf"), b"the user's own copy").unwrap();
+
+    let source = dir.join("One.pdf");
+    write_pdf(&source, "One", "Author");
+    assert!(library.import(&source).is_err());
+    assert_eq!(
+        fs::read(leftover.join("One - Author.pdf")).unwrap(),
+        b"the user's own copy"
+    );
+
+    fs::remove_dir_all(&dir).unwrap();
 }

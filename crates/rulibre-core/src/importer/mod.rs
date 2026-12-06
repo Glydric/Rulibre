@@ -326,27 +326,29 @@ impl Library {
         let format = extension(file)
             .ok_or_else(|| format!("Unsupported format: {}", file.display()))?
             .to_uppercase();
-        let metadata = bookfile::read(file);
+        // The name the user knows the file by, not the temp file an `.fb2.zip`
+        // is unpacked to.
+        let name = bookfile::book_name(file);
         // An `.fb2.zip` goes into the library as the FB2 inside it, the way
-        // Calibre stores one: a ZIP would not open on a reader.
-        let unpacked = if is_fb2_zip(file) {
-            bookfile::unpack_fb2_zip(file)
+        // Calibre stores one: a ZIP would not open on a reader. One we cannot
+        // unpack is refused rather than stored as a ZIP named `.fb2`.
+        // A `.fb2` that is a ZIP inside (a common mislabel) is unpacked too.
+        let unpacked = if is_fb2_zip(file) || (format == "FB2" && starts_with_zip(file)) {
+            Some(TempFile(bookfile::unpack_fb2_zip(file)?))
         } else {
             None
         };
-        let source = unpacked.as_deref().unwrap_or(file);
+        let source = unpacked.as_ref().map_or(file, |temp| temp.0.as_path());
+        // Read from the unpacked FB2 when there is one, so a big book is
+        // inflated once, not once for metadata and again for the copy.
+        let metadata = bookfile::read_named(source, file);
 
         // Nothing is written until the whole book fits in a transaction.
         self.conn
             .execute_batch("BEGIN IMMEDIATE")
             .map_err(|e| format!("The library is busy (is Calibre open?): {e}"))?;
 
-        let result = self.finish_import(source, &format, &metadata);
-        // The unpacked FB2 is ours and only needed while the file is copied.
-        if let Some(temp) = &unpacked {
-            let _ = fs::remove_file(temp);
-        }
-        result
+        self.finish_import(source, &name, &format, &metadata)
     }
 
     /// The transactional half of [`Library::import`], from the begin to the
@@ -354,10 +356,11 @@ impl Library {
     fn finish_import(
         &mut self,
         source: &Path,
+        name: &str,
         format: &str,
         metadata: &BookMetadata,
     ) -> Result<ImportedBook, String> {
-        match self.write_book(source, format, metadata) {
+        match self.write_book(source, name, format, metadata) {
             Ok(written) => {
                 if let Err(err) = self.conn.execute_batch("COMMIT") {
                     // The files are already on disk; the rows are not. Take the
@@ -401,14 +404,11 @@ impl Library {
     fn write_book(
         &self,
         file: &Path,
+        name: &str,
         format: &str,
         metadata: &BookMetadata,
     ) -> Result<Written, String> {
-        let name = file
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_string();
+        let name = name.to_string();
 
         // An existing record for the same book: add the format to it, or report
         // it as a duplicate. This is Calibre's automerge, restricted to the
@@ -426,10 +426,34 @@ impl Library {
         let dir = self.book_dir(id, &metadata.title, &authors);
         let file_name = self.book_file_name(&metadata.title, &authors, format);
 
+        // `books.uuid` must stay unique: Calibre matches books on devices and
+        // in the content server by it. Two editions of one exported EPUB carry
+        // the same UUID, so the file's UUID is only kept while no other book
+        // has it. Decided before any file is written, so a failed lookup
+        // leaves nothing to clean up. Compared in lower case, as Calibre
+        // writes UUIDs.
+        let declared = metadata
+            .identifiers
+            .iter()
+            .find(|(kind, _)| kind == "uuid")
+            .map(|(_, value)| value.to_ascii_lowercase());
+        let uuid = match declared {
+            Some(declared) if !self.uuid_in_use(&declared, id)? => declared,
+            _ => uuid::random(),
+        };
+
         // Files first: a failed copy leaves only an empty-ish directory, which
         // the rollback path removes. The database never references a file that
         // is not there.
         let book_dir = self.path.join(&dir);
+        // The folder is ours to remove on a rollback only if this import made
+        // it. One already there belongs to no record the library knows (a
+        // leftover from a restore or a sync), and may hold the only copy.
+        if book_dir.exists() {
+            return Err(format!(
+                "{dir} is already in the library folder but not in the library"
+            ));
+        }
         let copy_result = fs::create_dir_all(&book_dir)
             .map_err(|e| format!("Cannot create {}: {e}", book_dir.display()))
             .and_then(|()| {
@@ -476,12 +500,6 @@ impl Library {
         // language rules and a random UUID. Our values are better (the book's
         // own language for sorting, the UUID the EPUB declares), and an UPDATE
         // of these columns does not re-fire the trigger.
-        let uuid = metadata
-            .identifiers
-            .iter()
-            .find(|(kind, _)| kind == "uuid")
-            .map(|(_, value)| value.clone())
-            .unwrap_or_else(uuid::random);
         if let Err(err) = self.conn.execute(
             "UPDATE books SET sort = ?1, uuid = ?2 WHERE id = ?3",
             params![title_sort, uuid, id],
@@ -717,14 +735,53 @@ impl Library {
 
     /// The next book id, so the directory name can carry it.
     ///
-    /// `AUTOINCREMENT` means the id is `MAX(id) + 1` even after deletions, which
-    /// is why this is read before the insert instead of using the rowid after.
+    /// `books.id` is `AUTOINCREMENT`, so Calibre never hands out an id twice:
+    /// SQLite remembers the highest id ever used in `sqlite_sequence`, which
+    /// stays above `MAX(id)` once the newest book is deleted (Calibre keeps it
+    /// in its trash, by id). The id is read before the insert, since the
+    /// directory name needs it, so it has to follow the same rule.
     fn next_book_id(&self) -> Result<i64, String> {
         let max: Option<i64> = self
             .conn
             .query_row("SELECT MAX(id) FROM books", [], |row| row.get(0))
             .map_err(|e| format!("Cannot read the library: {e}"))?;
-        Ok(max.unwrap_or(0) + 1)
+        // No `sqlite_sequence` table, or no row for `books`, means no id has
+        // been used yet beyond what `MAX(id)` shows. Any other failure is an
+        // error: guessing could hand out an id Calibre still holds.
+        let read_err = |e: rusqlite::Error| format!("Cannot read the library: {e}");
+        let has_sequence: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+                 WHERE type = 'table' AND name = 'sqlite_sequence')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(read_err)?;
+        let seq: Option<i64> = if has_sequence {
+            self.conn
+                .query_row(
+                    "SELECT seq FROM sqlite_sequence WHERE name = 'books'",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(read_err)?
+        } else {
+            None
+        };
+        Ok(max.unwrap_or(0).max(seq.unwrap_or(0)) + 1)
+    }
+
+    /// True when a book other than `id` already has `uuid`.
+    fn uuid_in_use(&self, uuid: &str, id: i64) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM books WHERE lower(uuid) = ?1 AND id != ?2)",
+                params![uuid, id],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("Cannot read the library: {e}"))
     }
 
     /// `{author}/{title} ({id})`, with Calibre's sanising and length limits.
@@ -851,8 +908,24 @@ impl Library {
         let dir = self.path.join(&existing.path);
         let dest = dir.join(format!("{file_name}.{}", format.to_lowercase()));
         fs::create_dir_all(&dir).map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
-        let size =
-            fs::copy(file, &dest).map_err(|e| format!("Cannot copy {}: {e}", file.display()))?;
+        // A file already at that name has no `data` row (the format is new
+        // to the record), so the library does not know it, but it is not ours:
+        // overwriting it, or removing it on a rollback, could lose the only
+        // copy. Refuse instead and let the user look.
+        if dest.exists() {
+            return Err(format!(
+                "{} is already in the book's folder but not in the library",
+                dest.file_name().unwrap_or_default().to_string_lossy()
+            ));
+        }
+        let size = match fs::copy(file, &dest) {
+            Ok(size) => size,
+            Err(e) => {
+                // A copy that failed half-way leaves a cut file behind.
+                let _ = fs::remove_file(&dest);
+                return Err(format!("Cannot copy {}: {e}", file.display()));
+            }
+        };
         let written = self.conn.execute(
             "INSERT INTO data (book, format, uncompressed_size, name) VALUES (?1, ?2, ?3, ?4)",
             params![existing.id, format, size as i64, file_name],
@@ -908,6 +981,25 @@ fn remove_book_dir(book_dir: &Path) {
         && fs::read_dir(parent).is_ok_and(|mut entries| entries.next().is_none())
     {
         let _ = fs::remove_dir(parent);
+    }
+}
+
+/// True when the file begins with a ZIP local header.
+fn starts_with_zip(path: &Path) -> bool {
+    let mut head = [0u8; 4];
+    fs::File::open(path)
+        .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut head))
+        .is_ok()
+        && head == *b"PK\x03\x04"
+}
+
+/// The FB2 unpacked from an `.fb2.zip`, removed when the import is done with
+/// it — on every path, including a library too busy to start the transaction.
+struct TempFile(PathBuf);
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
     }
 }
 
